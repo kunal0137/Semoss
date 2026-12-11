@@ -34,6 +34,7 @@ import java.util.Map;
 import org.json.JSONObject;
 
 import prerna.auth.User;
+import prerna.collaboration.CollaborationPlaybookUtils;
 import prerna.collaboration.WorkTwinPersona;
 import prerna.io.connector.mail.MailRecipientRules;
 import prerna.reactor.ReactorDefinition;
@@ -61,6 +62,10 @@ public class BrainGetWritingStyleReactor extends AbstractCollaborationReactor {
 		String persona = WorkTwinPersona.forAssistant(user);
 		if (persona != null) {
 			style.put("persona", persona);
+		}
+		List<Map<String, Object>> draftingRules = CollaborationPlaybookUtils.draftingGuidance(user);
+		if (!draftingRules.isEmpty()) {
+			style.put("learnedDraftingRules", draftingRules);
 		}
 		return mapResult(style);
 	}

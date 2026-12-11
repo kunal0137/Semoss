@@ -37,6 +37,7 @@ import org.json.JSONObject;
 import prerna.auth.User;
 import prerna.collaboration.BrainDraftFormat;
 import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationSignalUtils;
 import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.EmailAttachmentFiles;
 import prerna.engine.impl.model.Room;
@@ -118,6 +119,8 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 			}
 		}
 		out.put("shown", true);
+		CollaborationSignalUtils.snapshotComposedDraft(user, this.insight.getRoomId(), openEmailId, getString(TO),
+				getString(CC), getString(SUBJECT), message);
 		out.put("mode",
 				!isBlank(replyTo) ? "reply" : !isBlank(forward) ? "forward" : !isBlank(openEmailId) ? "edit" : "new");
 		if (!isBlank(replyTo))

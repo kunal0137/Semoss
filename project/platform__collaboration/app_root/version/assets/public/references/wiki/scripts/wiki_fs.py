@@ -30,10 +30,77 @@ from pathlib import Path
 
 WIKI_DIR = "llm-wiki"
 SOURCES_DIR = "references/sources"
+ARCHIVE_DIR = "_archive"
 GENERATOR = "semoss-agent/llm-wiki"
 LOG_TITLE = "# Wiki Log"
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOG_DATE_HEADING = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$")
+ARCHIVE_LOG = re.compile(r"^log-\d{4}\.md$")
+SYSTEM_FILES = {"index.md", "log.md", "schema.md"}
+DEFAULT_MAX_ACTIVE_PAGES = 40
+
+# Constrained page templates (folder, mandatory H2 headings, max line cap)
+TEMPLATES: dict[str, dict] = {
+    "workstream": {
+        "folder": "concepts",
+        "headings": ["Overview", "Key People & Sources", "Decisions", "Open Questions"],
+        "max_lines": 150,
+    },
+    "reference": {
+        "folder": "concepts",
+        "headings": ["Summary", "Key Rules / Terms", "Sources"],
+        "max_lines": 150,
+    },
+    "decision": {
+        "folder": "analyses",
+        "headings": ["Decision", "Context & Options", "Rationale", "Date & Owner"],
+        "max_lines": 120,
+    },
+    "analysis": {
+        "folder": "analyses",
+        "headings": ["Takeaway", "Findings", "Comparison / Evidence"],
+        "max_lines": 200,
+    },
+}
+
+STOP_WORDS = {
+    "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "at",
+    "by", "from", "is", "are", "was", "were", "notes", "note", "page", "summary",
+    "overview", "update", "updates", "status", "doc", "docs", "project", "tracker",
+}
+
+
+def max_active_pages() -> int:
+    raw = os.environ.get("COLLAB_WIKI_MAX_PAGES", "").strip()
+    if raw:
+        try:
+            return max(5, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_MAX_ACTIVE_PAGES
+
+
+def _normalize_section_value(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, list):
+        lines = []
+        for item in val:
+            s = str(item or "").strip()
+            if not s:
+                continue
+            lines.append(s if s.startswith(("- ", "* ", "1.")) else "- " + s)
+        return "\n".join(lines)
+    return str(val).strip()
+
+
+def _tokens(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    out = set()
+    for w in words:
+        if (len(w) > 1 or w.isdigit()) and w not in STOP_WORDS:
+            out.add(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+    return out
 
 
 def _now() -> str:
@@ -95,6 +162,47 @@ class Wiki:
         rel = self._rel(p)
         return rel == SOURCES_DIR or rel.startswith(SOURCES_DIR + "/")
 
+    def _is_archived(self, rel: str) -> bool:
+        return rel == ARCHIVE_DIR or rel.startswith(ARCHIVE_DIR + "/")
+
+    def _is_active_compiled(self, rel: str) -> bool:
+        if not rel.endswith(".md"):
+            return False
+        if rel in SYSTEM_FILES or ARCHIVE_LOG.match(rel):
+            return False
+        if rel.startswith(SOURCES_DIR + "/") or self._is_archived(rel):
+            return False
+        return True
+
+    def active_pages(self) -> list[str]:
+        """Sorted active compiled Markdown pages (excluding system files, sources, and _archive/)."""
+        return [rel for rel in self.list() if self._is_active_compiled(rel)]
+
+    def find_collisions(self, title: str, slug: str = "", threshold: float = 0.6) -> list[dict]:
+        """Find active pages whose slug or title overlaps with the proposed page."""
+        query_tokens = _tokens(title) | _tokens((slug or "").replace("-", " "))
+        if not query_tokens:
+            return []
+        matches = []
+        for rel in self.active_pages():
+            stem = Path(rel).stem
+            existing_title = stem.replace("-", " ")
+            try:
+                text = self.read(rel)
+                m = re.search(r"^title\s*:\s*(.+)$", text, re.M)
+                if m:
+                    existing_title = m.group(1).strip().strip("\"'")
+            except OSError:
+                pass
+            existing_tokens = _tokens(existing_title) | _tokens(stem.replace("-", " "))
+            if not existing_tokens:
+                continue
+            overlap = len(query_tokens & existing_tokens) / min(len(query_tokens), len(existing_tokens))
+            if stem == slug or overlap >= threshold:
+                matches.append({"path": rel, "title": existing_title, "overlap": round(overlap, 2)})
+        matches.sort(key=lambda item: (-item["overlap"], item["path"]))
+        return matches
+
     # ---- inspection ----
 
     def exists(self) -> bool:
@@ -104,14 +212,19 @@ class Wiki:
         return {"wiki_root": str(self.root), "exists": self.exists(), "user_assets": str(self.assets)}
 
     def orient(self, log_chars: int = 2000) -> dict:
-        """One-call orientation: existence, page list, index, schema and the newest log entries."""
+        """One-call orientation: existence, active/archived pages, cap, index, schema and newest log."""
+        cap = max_active_pages()
         if not self.exists():
-            return {"exists": False, "pages": self.list() if self.root.exists() else []}
+            return {"exists": False, "pages": self.list() if self.root.exists() else [], "max_active_pages": cap}
         readable = lambda rel: self.read(rel) if self.path(rel).is_file() else None
         log = readable("log.md")
+        active = self.active_pages()
         return {
             "exists": True,
             "pages": self.list(),
+            "active_pages": active,
+            "active_count": len(active),
+            "max_active_pages": cap,
             "index": readable("index.md"),
             "schema": readable("schema.md"),
             "log": log[:log_chars] if log else None,
@@ -144,16 +257,251 @@ class Wiki:
 
     # ---- writes ----
 
-    def write(self, rel: str, text: str) -> str:
-        """Create or replace a page. Existing source captures are immutable."""
+    def write(self, rel: str, text: str, allow_over_cap: bool = False) -> str:
+        """Create or replace a page. Existing source captures are immutable; active page cap applies to new pages."""
         p = self.path(rel)
         if p == self.root.resolve():
             raise ValueError("cannot write the wiki root itself")
         if p.exists() and self._is_source(p):
             raise PermissionError("source captures are immutable; capture a new version instead: " + rel)
+        rel_norm = self._rel(p)
+        if not p.exists() and not allow_over_cap and self._is_active_compiled(rel_norm):
+            cap = max_active_pages()
+            active = self.active_pages()
+            if len(active) >= cap:
+                raise ValueError(
+                    f"active page cap reached ({len(active)}/{cap}); update an existing page with patch_section() "
+                    f"or archive an inactive page with archive_page() first"
+                )
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
-        return self._rel(p)
+        return rel_norm
+
+    def create_from_template(
+        self,
+        page_type: str,
+        slug: str,
+        title: str,
+        description: str,
+        sections: dict[str, str] | None = None,
+        tags: list[str] | None = None,
+        sources: list[dict] | None = None,
+        force: bool = False,
+    ) -> dict:
+        """Create a new compiled page from a fixed template, enforcing caps and duplicate-title checks."""
+        kind = (page_type or "").strip().lower()
+        if kind not in TEMPLATES:
+            raise ValueError("page_type must be one of: " + ", ".join(sorted(TEMPLATES)))
+        if not SLUG.match(slug or ""):
+            raise ValueError("slug must be lowercase kebab-case: " + str(slug))
+        if not (title or "").strip():
+            raise ValueError("title is required")
+        tmpl = TEMPLATES[kind]
+        rel = f"{tmpl['folder']}/{slug}.md"
+        if self.path(rel).exists():
+            raise FileExistsError(f"page already exists: {rel}; use patch_section() to update it")
+        if not force:
+            collisions = self.find_collisions(title, slug)
+            if collisions:
+                top = collisions[0]
+                raise ValueError(
+                    f"near-duplicate page exists ({top['path']}: {top['title']}, overlap={top['overlap']}); "
+                    f"update it with patch_section() or pass force=True"
+                )
+        cap = max_active_pages()
+        active = self.active_pages()
+        if len(active) >= cap:
+            raise ValueError(
+                f"active page cap reached ({len(active)}/{cap}); archive an inactive page or patch an existing one"
+            )
+        now = _now()
+        clean_tags = [re.sub(r"[^a-z0-9-]+", "-", str(t).strip().lower()).strip("-") for t in (tags or [kind])]
+        clean_tags = [t for t in clean_tags if t] or [kind]
+        front_lines = [
+            "---",
+            f"type: {kind}",
+            "title: " + _yaml_str(title.strip()),
+            "description: " + _yaml_str((description or title).strip()),
+            "tags: [" + ", ".join(dict.fromkeys(clean_tags)) + "]",
+        ]
+        if sources:
+            front_lines.append("sources:")
+            for src in sources:
+                sid = str(src.get("id") or "src-1").strip()
+                res = str(src.get("resource") or "").strip()
+                if not res:
+                    continue
+                front_lines.append(f"  - id: {sid}")
+                front_lines.append("    resource: " + _yaml_str(res))
+                if src.get("title"):
+                    front_lines.append("    title: " + _yaml_str(str(src["title"])))
+        else:
+            front_lines.append("sources: []")
+        front_lines.append(f"generated: {{ by: {GENERATOR}, at: {now} }}")
+        front_lines.append("---")
+        provided = {k.strip().lower(): _normalize_section_value(v) for k, v in (sections or {}).items()}
+        body_lines = ["", f"# {title.strip()}", ""]
+        for heading in tmpl["headings"]:
+            body_lines.append(f"## {heading}")
+            body_lines.append("")
+            content = provided.get(heading.lower(), "")
+            body_lines.append(content if content else "_None recorded yet._")
+            body_lines.append("")
+        full_text = "\n".join(front_lines + body_lines).rstrip() + "\n"
+        line_count = len(full_text.splitlines())
+        if line_count > tmpl["max_lines"]:
+            raise ValueError(
+                f"{kind} page exceeds max line cap ({line_count} > {tmpl['max_lines']} lines); keep sections concise"
+            )
+        self.write(rel, full_text)
+        self._ensure_index_entry(rel, title.strip(), (description or "").strip())
+        self.prepend_log(f"- **Create**: Added `{rel}` (`{kind}`): {title.strip()}")
+        return {"path": rel, "type": kind, "lines": line_count, "max_lines": tmpl["max_lines"]}
+
+    def patch_section(
+        self,
+        rel: str,
+        heading: str,
+        content: str,
+        mode: str = "replace",
+        log_entry: str | None = None,
+    ) -> dict:
+        """Surgically replace or append a single H2 section, preserving frontmatter, other sections, and footnotes."""
+        p = self.path(rel)
+        if not p.is_file():
+            raise FileNotFoundError("wiki page not found: " + rel)
+        if self._is_source(p):
+            raise PermissionError("source captures are immutable: " + rel)
+        if mode not in ("replace", "append"):
+            raise ValueError("mode must be 'replace' or 'append'")
+        target_heading = (heading or "").strip().lstrip("#").strip()
+        if not target_heading:
+            raise ValueError("heading is required")
+        raw = p.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+        # Separate frontmatter if present
+        fm_end = -1
+        if lines and lines[0].strip() == "---":
+            for i in range(1, len(lines)):
+                if lines[i].strip() == "---":
+                    fm_end = i
+                    break
+        body_start = fm_end + 1 if fm_end >= 0 else 0
+        # Locate target H2 heading
+        sec_start = -1
+        sec_end = len(lines)
+        for i in range(body_start, len(lines)):
+            m = re.match(r"^##\s+(.+?)\s*$", lines[i])
+            if m:
+                if sec_start < 0 and m.group(1).strip().lower() == target_heading.lower():
+                    sec_start = i
+                elif sec_start >= 0:
+                    sec_end = i
+                    break
+        # Preserve trailing footnote definitions at the bottom of the file
+        fn_start = sec_end
+        if sec_start >= 0 and sec_end == len(lines):
+            for i in range(sec_start + 1, len(lines)):
+                if re.match(r"^\[\^[A-Za-z0-9_.-]+\]:", lines[i]):
+                    fn_start = i
+                    break
+        new_block = [ln.rstrip() for ln in _normalize_section_value(content).splitlines()]
+        if sec_start >= 0:
+            if mode == "append":
+                existing = lines[sec_start + 1 : fn_start]
+                while existing and not existing[0].strip():
+                    existing.pop(0)
+                while existing and not existing[-1].strip():
+                    existing.pop()
+                if existing == ["_None recorded yet._"]:
+                    existing = []
+                merged = existing + ([""] if existing and new_block else []) + new_block
+            else:
+                merged = new_block
+            replacement = [lines[sec_start], ""] + merged + [""]
+            lines = lines[:sec_start] + replacement + lines[fn_start:]
+        else:
+            # Append new section before trailing footnotes
+            insert_at = len(lines)
+            for i in range(body_start, len(lines)):
+                if re.match(r"^\[\^[A-Za-z0-9_.-]+\]:", lines[i]):
+                    insert_at = i
+                    break
+            addition = ["", f"## {target_heading}", ""] + new_block + [""]
+            lines = lines[:insert_at] + addition + lines[insert_at:]
+        # Bump generated.at timestamp in frontmatter
+        now = _now()
+        if fm_end > 0:
+            for i in range(1, fm_end):
+                if re.match(r"^generated\s*:\s*\{", lines[i]):
+                    lines[i] = re.sub(r"\bat\s*:\s*[^,}\r\n]+", "at: " + now, lines[i])
+                    break
+        updated_text = "\n".join(lines).rstrip() + "\n"
+        # Enforce template line cap when type is a template type
+        m_type = re.search(r"^type\s*:\s*(\S+)", updated_text, re.M)
+        kind = m_type.group(1).strip().lower() if m_type else ""
+        if kind in TEMPLATES:
+            cap = TEMPLATES[kind]["max_lines"]
+            n_lines = len(updated_text.splitlines())
+            if n_lines > cap:
+                raise ValueError(
+                    f"patch exceeds {kind} line cap ({n_lines} > {cap} lines); compact the section before saving"
+                )
+        p.write_text(updated_text, encoding="utf-8")
+        rel_norm = self._rel(p)
+        note = (log_entry or f"**Update**: Patched `## {target_heading}` in `{rel_norm}` ({mode}).").strip()
+        self.prepend_log(note)
+        return {"path": rel_norm, "heading": target_heading, "mode": mode, "lines": len(updated_text.splitlines())}
+
+    def archive_page(self, rel: str, reason: str = "Archived inactive note") -> dict:
+        """Move an active page into _archive/, remove it from index.md, and log the move."""
+        p = self.path(rel)
+        if not p.is_file():
+            raise FileNotFoundError("wiki page not found: " + rel)
+        rel_norm = self._rel(p)
+        if rel_norm in SYSTEM_FILES or self._is_source(p) or self._is_archived(rel_norm):
+            raise ValueError("cannot archive system, source, or already-archived page: " + rel_norm)
+        dest_rel = f"{ARCHIVE_DIR}/{rel_norm}"
+        dest = self.path(dest_rel)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), str(dest))
+        self._remove_index_entry(rel_norm)
+        self.prepend_log(f"- **Archive**: Moved `{rel_norm}` to `{dest_rel}` ({reason}).")
+        return {"archived": True, "from": rel_norm, "to": dest_rel}
+
+    def _ensure_index_entry(self, rel: str, title: str, summary: str) -> None:
+        idx = self.path("index.md")
+        if not idx.is_file():
+            return
+        raw = idx.read_text(encoding="utf-8")
+        if f"(/{rel})" in raw or f"({rel})" in raw:
+            return
+        heading = "## Analyses" if rel.startswith("analyses/") else "## Concepts"
+        entry = f"- [{title}](/{rel})" + (f" - {summary}" if summary else "")
+        lines = raw.splitlines()
+        if heading in lines:
+            i = lines.index(heading) + 1
+            while i < len(lines) and not lines[i].strip():
+                i += 1
+            if i < len(lines) and re.match(r"^No .+ pages have been added yet\.$", lines[i].strip()):
+                lines[i] = entry
+            else:
+                while i < len(lines) and not lines[i].startswith("## "):
+                    i += 1
+                while i > lines.index(heading) + 1 and not lines[i - 1].strip():
+                    i -= 1
+                lines.insert(i, entry)
+        else:
+            lines.extend(["", heading, "", entry])
+        idx.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+    def _remove_index_entry(self, rel: str) -> None:
+        idx = self.path("index.md")
+        if not idx.is_file():
+            return
+        lines = idx.read_text(encoding="utf-8").splitlines()
+        kept = [ln for ln in lines if f"(/{rel})" not in ln and f"({rel})" not in ln]
+        idx.write_text("\n".join(kept).rstrip() + "\n", encoding="utf-8")
 
     def prepend_log(self, entry: str, date: str = None) -> str:
         """Add a bullet entry under today's heading, newest first."""
@@ -303,7 +651,7 @@ class Wiki:
             "---",
             "type: Wiki Schema",
             "title: Wiki Schema",
-            "description: " + _yaml_str("Scope, page types, naming, and maintenance conventions for " + title + "."),
+            "description: " + _yaml_str("Scope, page templates, budgets, and maintenance rules for " + title + "."),
             "tags: [governance]",
             "generated: { by: " + GENERATOR + ", at: " + now + " }",
             "---",
@@ -314,15 +662,19 @@ class Wiki:
             "",
             domain.strip(),
             "",
-            "## Page types",
+            "## Templates & Folders",
             "",
-            "- `concepts/` - durable topics, people, projects, and systems.",
-            "- `analyses/` - synthesized answers, comparisons, and decisions worth keeping.",
-            "- `references/sources/` - immutable source captures.",
+            "- `concepts/` -> `workstream` (Overview, Key People & Sources, Decisions, Open Questions; max 150 lines) or `reference` (Summary, Key Rules / Terms, Sources; max 150 lines).",
+            "- `analyses/` -> `decision` (Decision, Context & Options, Rationale, Date & Owner; max 120 lines) or `analysis` (Takeaway, Findings, Comparison / Evidence; max 200 lines).",
+            "- `references/sources/` -> immutable source captures (`source`).",
+            "- `_archive/` -> inactive pages older than 90 days moved out of `index.md`.",
             "",
-            "## Types",
+            "## Governance",
             "",
-            "Set `type` in frontmatter, lowercase: concept, project, person, system, decision, analysis, or source.",
+            f"- Active page cap: {max_active_pages()} compiled pages.",
+            "- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files.",
+            "- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",
+            "- People bios, aliases, and agent behavior belong in the Working Entity Map, Memory, and Playbook - not standalone pages here.",
             "",
             "## Naming",
             "",
@@ -380,11 +732,15 @@ class Wiki:
         spec.loader.exec_module(mod)
         issues = mod.lint(self.root)
         orphans = mod.find_orphans(self.root)
+        cold_pages = mod.find_cold_pages(self.root) if hasattr(mod, "find_cold_pages") else []
         errors = [i for i in issues if i.severity == "ERROR"]
         return {
             "errors": len(errors),
             "warnings": len(issues) - len(errors),
             "orphans": orphans,
+            "cold_pages": cold_pages,
+            "active_pages": len(self.active_pages()),
+            "max_active_pages": max_active_pages(),
             "issues": [{"severity": i.severity, "path": i.path, "message": i.message} for i in issues],
         }
 

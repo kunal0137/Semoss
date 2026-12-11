@@ -106,6 +106,8 @@ public final class BrainConnection {
 				CollaborationDbUtils.now(), owner.getValue0(), owner.getValue1());
 		// the notes the assistant saves to for the owner start empty, with their structure in place
 		CollaborationWikiUtils.startNotes(user);
+		// seed confirmed workstreams and VIPs from setup into the Working Entity Map (0 LLM calls)
+		CollaborationEntityUtils.seedFromOnboarding(user);
 		return status(user);
 	}
 
