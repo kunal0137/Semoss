@@ -67,16 +67,22 @@ public final class BrainMemoryRecall {
 	static final String PREFERENCES = "preferences";
 	static final String THIS_THREAD = "thread";
 	static final String PEOPLE = "people";
+	static final String ENTITIES = "entities";
 	static final String TOPICS = "topics";
 	static final String GENERAL = "general";
-	private static final List<String> ORDER = List.of(PINNED, PREFERENCES, THIS_THREAD, PEOPLE, TOPICS, GENERAL);
+	private static final List<String> ORDER = List.of(PINNED, PREFERENCES, THIS_THREAD, PEOPLE, ENTITIES, TOPICS,
+			GENERAL);
 
 	private BrainMemoryRecall() {
 	}
 
-	/** The people, topics and accounts of one thread, and who on it the owner keeps out. */
+	/** The people, entities, topics and accounts of one thread, and who on it the owner keeps out. */
 	record Scope(String threadId, Set<String> people, Set<String> topics, Set<String> accounts, boolean keptOut,
-			Set<String> excluded) {
+			Set<String> excluded, Set<String> entities) {
+		Scope(String threadId, Set<String> people, Set<String> topics, Set<String> accounts, boolean keptOut,
+				Set<String> excluded) {
+			this(threadId, people, topics, accounts, keptOut, excluded, Set.of());
+		}
 	}
 
 	/** One recalled memory and why it applies. */
@@ -94,6 +100,15 @@ public final class BrainMemoryRecall {
 	 * a failure here only costs the run its memories.
 	 */
 	public static String promptBlock(User user, Room room) {
+		return promptBlock(user, room, null);
+	}
+
+	/**
+	 * The Memory section that ends a thread assistant's prompt, or null when the owner has memory off.
+	 * When {@code matchedEntityIds} is provided (live-mode query/entity match), memories tied to those
+	 * entities are prioritized ahead of general memories. Never throws.
+	 */
+	public static String promptBlock(User user, Room room, Set<String> matchedEntityIds) {
 		String threadId = CollaborationUtils.threadIdOf(room);
 		try {
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -102,8 +117,13 @@ public final class BrainMemoryRecall {
 			}
 			List<String> chatTopics = CollaborationUtils.brainEnabled() ? BrainTopicBrief.chatTopics(user, room)
 					: List.of();
-			return render(recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars()),
-					CollaborationRunMode.isRoutine(room));
+			Recall recalled = recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics,
+					matchedEntityIds == null ? Set.of() : matchedEntityIds, promptChars());
+			if (!recalled.lines().isEmpty()) {
+				List<String> hitIds = recalled.lines().stream().map(line -> line.memory().id()).toList();
+				BrainMemoryUtils.recordRecallHits(owner.getValue0(), owner.getValue1(), hitIds);
+			}
+			return render(recalled, CollaborationRunMode.isRoutine(room));
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not recall memories for room {}; the run goes on without them", room.getId(), e);
 			return null;
@@ -147,7 +167,15 @@ public final class BrainMemoryRecall {
 
 	// chatTopics replaces the thread's own topics; null keeps them
 	static Recall recall(String ownerId, String ownerType, String threadId, List<String> chatTopics, int maxChars) {
-		Scope scope = scope(ownerId, ownerType, threadId, chatTopics);
+		return recall(ownerId, ownerType, threadId, chatTopics, Set.of(), maxChars);
+	}
+
+	static Recall recall(String ownerId, String ownerType, String threadId, List<String> chatTopics,
+			Set<String> matchedEntities, int maxChars) {
+		Scope base = scope(ownerId, ownerType, threadId, chatTopics);
+		Scope scope = matchedEntities == null || matchedEntities.isEmpty() ? base
+				: new Scope(base.threadId(), base.people(), base.topics(), base.accounts(), base.keptOut(),
+						base.excluded(), matchedEntities);
 		List<Memory> active = BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE));
 		List<Line> lines = select(active, scope, CollaborationDbUtils.now());
 		List<Line> shown = budget(lines, maxChars);
@@ -274,10 +302,16 @@ public final class BrainMemoryRecall {
 			return PINNED;
 		}
 		if (memory.about().isEmpty()) {
+			if (!scope.entities().isEmpty() && memory.entityIds() != null
+					&& memory.entityIds().stream().anyMatch(scope.entities()::contains)) {
+				return ENTITIES;
+			}
 			return BrainMemoryUtils.PREFERENCE.equals(memory.kind()) ? PREFERENCES : GENERAL;
 		}
 		boolean thread = false;
 		boolean people = false;
+		boolean entities = !scope.entities().isEmpty() && memory.entityIds() != null
+				&& memory.entityIds().stream().anyMatch(scope.entities()::contains);
 		boolean topics = false;
 		for (Ref ref : memory.about()) {
 			switch (ref.type()) {
@@ -289,7 +323,7 @@ public final class BrainMemoryRecall {
 			}
 			}
 		}
-		return thread ? THIS_THREAD : people ? PEOPLE : topics ? TOPICS : null;
+		return thread ? THIS_THREAD : people ? PEOPLE : entities ? ENTITIES : topics ? TOPICS : null;
 	}
 
 	/** The lines that fit, in order; a long memory that does not fit lets shorter ones after it in. */

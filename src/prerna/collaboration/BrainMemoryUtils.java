@@ -115,8 +115,8 @@ public final class BrainMemoryUtils {
 	private static final String OWNED = " WHERE OWNER_ID = ? AND OWNER_TYPE = ?";
 	private static final String COLUMNS = "MEMORY_ID, KIND, TEXT, STATE, ORIGIN, CONFIRMED, PINNED, REPLACES_ID, "
 			+ "EXPIRES_AT, SOURCE_KIND, SOURCE_THREAD_ID, SOURCE_ROOM_ID, SOURCE_REF, SOURCE_PERSON_ID, SOURCE_LABEL, "
-			+ "CREATED_AT, UPDATED_AT, CONFIRMED_AT";
-	private static final int COLUMN_COUNT = 18;
+			+ "CREATED_AT, UPDATED_AT, CONFIRMED_AT, USE_COUNT, LAST_USED_AT, ENTITY_IDS_JSON";
+	private static final int COLUMN_COUNT = 21;
 
 	// a /new session's thread is never saved, so a link to it is dropped instead of refused
 	static final String SESSION_THREAD_PREFIX = "session:";
@@ -151,14 +151,27 @@ public final class BrainMemoryUtils {
 		}
 	}
 
-	/** One BRAIN_MEMORY row with its links. */
+	/** One BRAIN_MEMORY row with its links and recall utility metadata. */
 	public record Memory(String id, String kind, String text, String state, String origin, boolean confirmed,
 			boolean pinned, String replacesId, Timestamp expiresAt, Source source, Timestamp createdAt,
-			Timestamp updatedAt, Timestamp confirmedAt, List<Ref> about) {
+			Timestamp updatedAt, Timestamp confirmedAt, List<Ref> about, int useCount, Timestamp lastUsedAt,
+			List<String> entityIds) {
+
+		public Memory(String id, String kind, String text, String state, String origin, boolean confirmed,
+				boolean pinned, String replacesId, Timestamp expiresAt, Source source, Timestamp createdAt,
+				Timestamp updatedAt, Timestamp confirmedAt, List<Ref> about) {
+			this(id, kind, text, state, origin, confirmed, pinned, replacesId, expiresAt, source, createdAt, updatedAt,
+					confirmedAt, about, 0, null, List.of());
+		}
 
 		Memory withAbout(List<Ref> refs) {
 			return new Memory(id, kind, text, state, origin, confirmed, pinned, replacesId, expiresAt, source,
-					createdAt, updatedAt, confirmedAt, refs);
+					createdAt, updatedAt, confirmedAt, refs, useCount, lastUsedAt, entityIds);
+		}
+
+		Memory withEntityIds(List<String> ids) {
+			return new Memory(id, kind, text, state, origin, confirmed, pinned, replacesId, expiresAt, source,
+					createdAt, updatedAt, confirmedAt, about, useCount, lastUsedAt, ids == null ? List.of() : ids);
 		}
 
 		/** Typed or approved by the owner: the assistant may not change it on its own. */
@@ -670,6 +683,18 @@ public final class BrainMemoryUtils {
 				CollaborationDbUtils.getString(rs, "SOURCE_ROOM_ID"), CollaborationDbUtils.getString(rs, "SOURCE_REF"),
 				CollaborationDbUtils.getString(rs, "SOURCE_PERSON_ID"),
 				CollaborationDbUtils.getString(rs, "SOURCE_LABEL"));
+		Integer useCountObj = CollaborationDbUtils.getInteger(rs, "USE_COUNT");
+		int useCount = useCountObj == null ? 0 : useCountObj;
+		Timestamp lastUsedAt = rs.getTimestamp("LAST_USED_AT");
+		String entityJson = CollaborationDbUtils.getString(rs, "ENTITY_IDS_JSON");
+		List<String> entityIds = new ArrayList<>();
+		if (entityJson != null && !entityJson.isBlank()) {
+			for (Object item : CollaborationDbUtils.parseList(entityJson)) {
+				if (item != null && !String.valueOf(item).isBlank()) {
+					entityIds.add(String.valueOf(item).trim());
+				}
+			}
+		}
 		return new Memory(CollaborationDbUtils.getString(rs, "MEMORY_ID"), CollaborationDbUtils.getString(rs, "KIND"),
 				CollaborationDbUtils.getString(rs, "TEXT"), CollaborationDbUtils.getString(rs, "STATE"),
 				CollaborationDbUtils.getString(rs, "ORIGIN"),
@@ -677,7 +702,28 @@ public final class BrainMemoryUtils {
 				Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "PINNED")),
 				CollaborationDbUtils.getString(rs, "REPLACES_ID"), rs.getTimestamp("EXPIRES_AT"), source,
 				rs.getTimestamp("CREATED_AT"), rs.getTimestamp("UPDATED_AT"), rs.getTimestamp("CONFIRMED_AT"),
-				List.of());
+				List.of(), useCount, lastUsedAt, entityIds);
+	}
+
+	/** Records recall utility hits for memories injected into a chat prompt; never throws. */
+	static void recordRecallHits(String ownerId, String ownerType, Collection<String> memoryIds) {
+		if (memoryIds == null || memoryIds.isEmpty()) {
+			return;
+		}
+		try {
+			Timestamp now = CollaborationDbUtils.now();
+			List<Object> params = new ArrayList<>();
+			params.add(now);
+			params.add(ownerId);
+			params.add(ownerType);
+			params.addAll(memoryIds);
+			CollaborationDbUtils.update(
+					"UPDATE BRAIN_MEMORY SET USE_COUNT = COALESCE(USE_COUNT, 0) + 1, LAST_USED_AT = ?" + OWNED
+							+ " AND MEMORY_ID IN (" + CollaborationDbUtils.placeholders(memoryIds.size()) + ")",
+					params.toArray());
+		} catch (RuntimeException ignored) {
+			// Best-effort utility telemetry must never fail a run
+		}
 	}
 
 	/** People the owner excluded from assistant context; their memories are never recalled or searched. */
@@ -789,6 +835,11 @@ public final class BrainMemoryUtils {
 		map.put("createdAt", CollaborationDbUtils.toIso(memory.createdAt()));
 		map.put("updatedAt", CollaborationDbUtils.toIso(memory.updatedAt()));
 		map.put("confirmedAt", CollaborationDbUtils.toIso(memory.confirmedAt()));
+		map.put("useCount", memory.useCount());
+		map.put("lastUsedAt", CollaborationDbUtils.toIso(memory.lastUsedAt()));
+		if (memory.entityIds() != null && !memory.entityIds().isEmpty()) {
+			map.put("entityIds", memory.entityIds());
+		}
 		return map;
 	}
 
@@ -1063,13 +1114,16 @@ public final class BrainMemoryUtils {
 
 	static void insert(Connection conn, String ownerId, String ownerType, Memory memory) throws SQLException {
 		Source source = memory.source() == null ? Source.ui() : memory.source();
+		String entityJson = memory.entityIds() == null || memory.entityIds().isEmpty() ? null
+				: CollaborationDbUtils.toJson(memory.entityIds());
 		CollaborationDbUtils.update(conn,
 				"INSERT INTO BRAIN_MEMORY (OWNER_ID, OWNER_TYPE, " + COLUMNS + ") VALUES (?, ?, "
 						+ CollaborationDbUtils.placeholders(COLUMN_COUNT) + ")",
 				ownerId, ownerType, memory.id(), memory.kind(), memory.text(), memory.state(), memory.origin(),
 				memory.confirmed(), memory.pinned(), memory.replacesId(), memory.expiresAt(), source.kind(),
 				source.threadId(), source.roomId(), source.ref(), source.personId(), source.label(),
-				memory.createdAt(), memory.updatedAt(), memory.confirmedAt());
+				memory.createdAt(), memory.updatedAt(), memory.confirmedAt(), memory.useCount(), memory.lastUsedAt(),
+				entityJson);
 		insertLinks(conn, ownerId, ownerType, memory.id(), memory.about(), memory.createdAt());
 	}
 

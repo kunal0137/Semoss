@@ -615,7 +615,11 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("SOURCE_LABEL", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("CONFIRMED_AT", TIMESTAMP_DATATYPE_NAME)));
+				Pair.with("CONFIRMED_AT", TIMESTAMP_DATATYPE_NAME),
+				// recall utility tracking and live-mode entity scoping
+				Pair.with("USE_COUNT", INTEGER_DATATYPE_NAME),
+				Pair.with("LAST_USED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("ENTITY_IDS_JSON", CLOB_DATATYPE_NAME)));
 		// what a memory is about, one row per memory and person, topic, account or thread
 		// (REF_TYPE, REF_ID); a memory without links applies everywhere
 		addTable("BRAIN_MEMORY_LINK", Arrays.asList(
@@ -867,6 +871,79 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("STATUS", VARCHAR_20),
 				Pair.with("DETAIL_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("FOUND_AT", TIMESTAMP_DATATYPE_NAME)));
+
+		// --- Self-learning: passive signals, working entity map, agent playbook, and proposals ---
+		// Passive, zero-LLM behavioral signals captured during and after runs (draft_edit_delta,
+		// approval_rejected, entity_hit, tool_retry_or_miss, workflow_pattern, memory_utility).
+		// Rolling buffer pruned during periodic consolidation (30-day TTL / max 500 rows per owner).
+		addTable("COLLAB_SIGNAL", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("SIGNAL_ID", VARCHAR_50),
+				Pair.with("KIND", VARCHAR_50),
+				Pair.with("ROOM_ID", VARCHAR_50),
+				Pair.with("FINGERPRINT", VARCHAR_255),
+				Pair.with("PAYLOAD_JSON", CLOB_DATATYPE_NAME),
+				Pair.with("PROCESSED", BOOLEAN_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
+
+		// Tier 0 working entity & source map for live-first mode (COLLAB_BRAIN=false).
+		// Hard-capped (default 40 active) with exponential recency decay. ENTITY_TYPE is
+		// person, workstream, source_anchor, or acronym.
+		addTable("COLLAB_ENTITY", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("ENTITY_ID", VARCHAR_50),
+				Pair.with("ENTITY_TYPE", VARCHAR_20),
+				Pair.with("CANONICAL_NAME", VARCHAR_255),
+				Pair.with("NAME_NORM", VARCHAR_255),
+				Pair.with("ALIASES_JSON", CLOB_DATATYPE_NAME),
+				Pair.with("SUMMARY", VARCHAR_255),
+				Pair.with("ANCHORS_JSON", CLOB_DATATYPE_NAME),
+				Pair.with("STATE", VARCHAR_20),
+				Pair.with("CONFIRMED", BOOLEAN_DATATYPE_NAME),
+				Pair.with("HIT_COUNT", INTEGER_DATATYPE_NAME),
+				Pair.with("INTERACTION_SCORE", INTEGER_DATATYPE_NAME),
+				Pair.with("LAST_SEEN_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
+
+		// Tier 2 agent dynamics / playbook rules (routing, disambiguation, interaction, drafting,
+		// guardrail). Hard-capped (default 20 active). Implicit signals enter as candidate and
+		// promote to active once DISTINCT_ROOMS >= 2 (or confirmed by owner).
+		addTable("COLLAB_PLAYBOOK", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("RULE_ID", VARCHAR_50),
+				Pair.with("CATEGORY", VARCHAR_20),
+				Pair.with("RULE_TEXT", CLOB_DATATYPE_NAME),
+				Pair.with("SCOPE_ENTITY_ID", VARCHAR_50),
+				Pair.with("STATE", VARCHAR_20),
+				Pair.with("ORIGIN", VARCHAR_20),
+				Pair.with("CONFIRMED", BOOLEAN_DATATYPE_NAME),
+				Pair.with("EVIDENCE_COUNT", INTEGER_DATATYPE_NAME),
+				Pair.with("DISTINCT_ROOMS", INTEGER_DATATYPE_NAME),
+				Pair.with("ROOM_IDS_JSON", CLOB_DATATYPE_NAME),
+				Pair.with("USE_COUNT", INTEGER_DATATYPE_NAME),
+				Pair.with("CONTRADICTION_COUNT", INTEGER_DATATYPE_NAME),
+				Pair.with("SOURCE_REF", VARCHAR_255),
+				Pair.with("REPLACES_ID", VARCHAR_50),
+				Pair.with("LAST_HIT_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("CONFIRMED_AT", TIMESTAMP_DATATYPE_NAME)));
+
+		// Unified owner-approval proposal queue produced by periodic consolidation:
+		// KIND is playbook_promote, memory_merge, style_update, persona_update, wiki_create,
+		// wiki_patch, wiki_archive, or skill_draft. STATUS is open, accepted, or dismissed.
+		addTable("COLLAB_LEARNING_PROPOSAL", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("PROPOSAL_ID", VARCHAR_50),
+				Pair.with("KIND", VARCHAR_50),
+				Pair.with("TITLE", VARCHAR_255),
+				Pair.with("RATIONALE", CLOB_DATATYPE_NAME),
+				Pair.with("PAYLOAD_JSON", CLOB_DATATYPE_NAME),
+				Pair.with("FINGERPRINT", VARCHAR_255),
+				Pair.with("STATUS", VARCHAR_20),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("RESOLVED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// @formatter:on
 	}
 }

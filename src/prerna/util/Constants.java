@@ -1033,6 +1033,10 @@ public class Constants {
 	public static final String COLLABORATION_DB = "Collaboration";
 	// true (default) = legacy Brain ingestion, Topics, and auto-built Work; false = live mode
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
+	// max active compiled pages in the owner's llm-wiki notes bundle (default 40)
+	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
+	// number of completed assistant chats between automatic learning consolidation passes (default 15)
+	public static final String COLLAB_CONSOLIDATION_CHAT_INTERVAL = "COLLAB_CONSOLIDATION_CHAT_INTERVAL";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";

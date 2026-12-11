@@ -27,18 +27,26 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.reactor.agent.AgentHarnessResult;
+import prerna.reactor.agent.AgentHarnessResult.ToolCallRecord;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.IAgentRunHook;
 
 /**
  * Added by AgentConfigLoader to every root run in an assistant room: once the run finishes, it asks for a
- * review of the chat (BrainMemoryReview), which waits for the chat to go quiet first, and for a topic check of
- * the chat (BrainChatTopics). It also commits what the run changed in the owner's wiki.
+ * review of the chat (BrainMemoryReview), captures passive workflow/tool-miss signals, triggers periodic
+ * consolidation when due, and commits what the run changed in the owner's wiki.
  */
 public final class CollaborationMemoryRunHook implements IAgentRunHook {
+
+	private static final Set<String> SEARCH_TOOLS = Set.of("SearchMail", "ListChats", "SearchFiles", "ListEvents",
+			"FindPerson");
 
 	@Override
 	public void afterRun(AgentRunContext ctx, AgentHarnessResult result) {
@@ -53,10 +61,54 @@ public final class CollaborationMemoryRunHook implements IAgentRunHook {
 			CollaborationWikiUtils.snapshot(user, "wiki: update from run in room " + room.getId());
 		}
 		if (user != null && CollaborationRunMode.isChat(room)) {
+			observeRunSignals(user, room.getId(), result.getToolCallRecords());
 			BrainMemoryReview.schedule(user, room.getId(), CollaborationUtils.threadIdOf(room));
+			CollaborationConsolidation.maybeSchedule(user);
 			if (CollaborationUtils.brainEnabled()) {
 				BrainChatTopics.schedule(user, room.getId());
 			}
 		}
+	}
+
+	private static void observeRunSignals(User user, String roomId, List<ToolCallRecord> records) {
+		if (records == null || records.isEmpty()) {
+			return;
+		}
+		try {
+			List<String> sequence = new ArrayList<>();
+			String emptySearchTool = null;
+			for (ToolCallRecord rec : records) {
+				String name = rec.getToolName();
+				if (name == null || name.isBlank()) {
+					continue;
+				}
+				if (rec.isSuccess()) {
+					sequence.add(name);
+				}
+				if (SEARCH_TOOLS.contains(name) && rec.isSuccess()) {
+					boolean empty = looksEmptyResult(rec.getResult());
+					if (empty && emptySearchTool == null) {
+						emptySearchTool = name;
+					} else if (!empty && emptySearchTool != null && !emptySearchTool.equals(name)) {
+						CollaborationSignalUtils.recordToolRetryOrMiss(user, roomId, emptySearchTool, name, null);
+						emptySearchTool = null;
+					}
+				}
+			}
+			if (sequence.size() >= 3) {
+				CollaborationSignalUtils.recordWorkflowPattern(user, roomId, sequence, null);
+			}
+		} catch (RuntimeException ignored) {
+			// Telemetry must never fail afterRun
+		}
+	}
+
+	private static boolean looksEmptyResult(String result) {
+		if (result == null || result.isBlank()) {
+			return true;
+		}
+		String s = result.replaceAll("\\s+", "");
+		return s.contains("\"items\":[]") || s.contains("\"chats\":[]") || s.contains("\"files\":[]")
+				|| s.contains("\"events\":[]") || s.contains("\"total\":0");
 	}
 }

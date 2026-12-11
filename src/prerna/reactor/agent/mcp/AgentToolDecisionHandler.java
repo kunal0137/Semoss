@@ -37,6 +37,7 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.CollaborationSignalUtils;
 import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IModelEngine;
@@ -163,6 +164,13 @@ public final class AgentToolDecisionHandler {
 					DECISION_REJECT.equals(normalizedDecision) ? AgentStreamItems.TOOL_REJECTED
 							: AgentStreamItems.TOOL_COMPLETED,
 					manualResult, null);
+			if (DECISION_REJECT.equals(normalizedDecision) && this.insight != null && this.insight.getUser() != null) {
+				String rejectedTool = ValueUtils.trimToNull(pendingAction.get("toolName"));
+				if (CollaborationAgentTools.isTool(rejectedTool)) {
+					CollaborationSignalUtils.recordApprovalRejection(this.insight.getUser(), roomId, rejectedTool,
+							manualResult);
+				}
+			}
 			return manualResult;
 		}
 
