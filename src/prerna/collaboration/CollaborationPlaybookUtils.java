@@ -318,6 +318,9 @@ public final class CollaborationPlaybookUtils {
 			return;
 		}
 		try {
+			if (!BrainProfileUtils.learnsMemory(ownerId, ownerType)) {
+				return;
+			}
 			Timestamp now = CollaborationDbUtils.now();
 			List<Object> params = new ArrayList<>();
 			params.add(now);
@@ -365,7 +368,7 @@ public final class CollaborationPlaybookUtils {
 					.sorted(Comparator.comparing(PlaybookRule::confirmed, Comparator.reverseOrder())
 							.thenComparingInt(r -> r.scopeEntityId() != null ? 0 : 1)
 							.thenComparingInt(r -> CATEGORY_ORDER.indexOf(r.category()))
-							.thenComparing(PlaybookRule::useCount, Comparator.reverseOrder())
+							.thenComparing(PlaybookRule::distinctRooms, Comparator.reverseOrder())
 							.thenComparing(PlaybookRule::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
 					.toList();
 			if (applicable.isEmpty()) {
@@ -410,7 +413,7 @@ public final class CollaborationPlaybookUtils {
 			List<PlaybookRule> drafting = load(owner.getValue0(), owner.getValue1(), Set.of(ACTIVE)).stream()
 					.filter(r -> DRAFTING.equals(r.category()))
 					.sorted(Comparator.comparing(PlaybookRule::confirmed, Comparator.reverseOrder())
-							.thenComparing(PlaybookRule::useCount, Comparator.reverseOrder())
+							.thenComparing(PlaybookRule::distinctRooms, Comparator.reverseOrder())
 							.thenComparing(PlaybookRule::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
 					.limit(8)
 					.toList();

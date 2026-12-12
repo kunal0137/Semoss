@@ -90,10 +90,11 @@ public class WorkSendEmailReactor extends AbstractCollaborationReactor {
 			}
 			Map<String, Object> out = new LinkedHashMap<>();
 			BrainOutgoingEmail.trackDraft(this.insight, draftId);
-			captureDraftEditDelta(draftId, openEmailId, trimmed(TO), trimmed(CC), trimmed(SUBJECT), message);
+			Runnable recordDelta = captureDraftEditDelta(draftId, openEmailId, trimmed(TO), trimmed(CC), trimmed(SUBJECT), message);
 			out.put("sent", true);
 			out.put(FROM, mail.account());
 			out.putAll(mail.sendDraft(draftId));
+			recordDelta.run();
 			return mapResult(out);
 		} catch (SemossPixelException | IllegalArgumentException e) {
 			throw e;
@@ -102,10 +103,13 @@ public class WorkSendEmailReactor extends AbstractCollaborationReactor {
 		}
 	}
 
-	private void captureDraftEditDelta(String draftId, String openEmailId, String to, String cc, String subject,
+	private Runnable captureDraftEditDelta(String draftId, String openEmailId, String to, String cc, String subject,
 			String message) {
 		try {
 			String roomId = this.insight == null ? null : this.insight.getRoomId();
+			if (!CollaborationSignalUtils.hasDraft(getUser(), roomId, openEmailId)) {
+				return () -> {};
+			}
 			String finalTo = to;
 			String finalCc = cc;
 			String finalSubject = subject;
@@ -126,10 +130,13 @@ public class WorkSendEmailReactor extends AbstractCollaborationReactor {
 					finalCc = joinAddresses(saved.get("ccRecipients"));
 				}
 			}
-			CollaborationSignalUtils.recordDraftSentDelta(getUser(), roomId, openEmailId, finalTo, finalCc,
-					finalSubject, finalBody);
+			var owner = getUser();
+			String sentTo = finalTo, sentCc = finalCc, sentSubject = finalSubject, sentBody = finalBody;
+			return () -> CollaborationSignalUtils.recordDraftSentDelta(owner, roomId, openEmailId, sentTo, sentCc,
+					sentSubject, sentBody);
 		} catch (Exception ignored) {
 			// Telemetry must never interrupt sending an email
+			return () -> {};
 		}
 	}
 
