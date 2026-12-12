@@ -24,11 +24,24 @@ FOOTNOTE = re.compile(r"\[\^([A-Za-z0-9_.-]+)\]")
 FOOTNOTE_DEFINITION = re.compile(r"(?m)^\[\^([A-Za-z0-9_.-]+)\]:")
 INDEX_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+\.md(?:#[^)]*)?)\)")
 KEBAB_PATH = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-PAGE_TYPES = ("workstream", "reference", "decision", "analysis", "concept", "project", "person", "system", "source")
+PAGE_TYPES = (
+    "workstream",
+    "reference",
+    "decision",
+    "analysis",
+    "note",
+    "concept",
+    "project",
+    "person",
+    "system",
+    "source",
+)
 DEFAULT_FOLDERS = {"concepts", "analyses", "references", "_archive"}
-TEMPLATE_LINE_CAPS = {"workstream": 150, "reference": 150, "decision": 120, "analysis": 200}
+TEMPLATE_LINE_CAPS = {"workstream": 150, "reference": 150, "decision": 120, "analysis": 200, "note": 150}
 DEFAULT_MAX_ACTIVE_PAGES = 40
 COLD_PAGE_DAYS = 90
+CUSTOM_TEMPLATE_LINE = re.compile(r"^\s*-\s*`([a-z0-9][a-z0-9-]*)`\s*(?:\(([^)]*)\))?\s*:\s*(.+?)\s*$")
+SCHEMA_CAP_LINE = re.compile(r"Active page cap\s*:\s*(\d+)", re.IGNORECASE)
 SCALAR_TIMESTAMP = re.compile(r"^(generated|updated)[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 INLINE_SOURCES = re.compile(r"^sources[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -39,7 +52,54 @@ STOP_WORDS = {
 }
 
 
-def _max_active_pages() -> int:
+def _parse_schema_overrides(root: Path) -> tuple[dict[str, tuple[str, int]], int | None]:
+    """Read custom page types, folders, line caps, and optional active page cap from schema.md."""
+    schema_path = root / "schema.md"
+    if not schema_path.is_file():
+        return {}, None
+    try:
+        text = schema_path.read_text(encoding="utf-8")
+    except OSError:
+        return {}, None
+    custom: dict[str, tuple[str, int]] = {}
+    cap_override: int | None = None
+    m_cap = SCHEMA_CAP_LINE.search(text)
+    if m_cap:
+        try:
+            cap_override = max(5, min(200, int(m_cap.group(1))))
+        except ValueError:
+            cap_override = None
+    in_custom = False
+    for line in text.splitlines():
+        if re.match(r"^##\s+Custom Templates\s*$", line, re.IGNORECASE):
+            in_custom = True
+            continue
+        if in_custom and line.startswith("## "):
+            in_custom = False
+            continue
+        if not in_custom:
+            continue
+        m = CUSTOM_TEMPLATE_LINE.match(line)
+        if not m:
+            continue
+        kind = m.group(1).strip().lower()
+        meta = (m.group(2) or "").strip()
+        folder = "concepts"
+        max_lines = 150
+        if meta:
+            m_folder = re.search(r"`?([a-z0-9][a-z0-9-]*)/`?", meta)
+            if m_folder and m_folder.group(1) not in {"_archive", "references"}:
+                folder = m_folder.group(1)
+            m_lines = re.search(r"max\s+(\d+)\s+lines?", meta, re.IGNORECASE)
+            if m_lines:
+                max_lines = max(40, min(400, int(m_lines.group(1))))
+        custom[kind] = (folder, max_lines)
+    return custom, cap_override
+
+
+def _max_active_pages(schema_cap: int | None = None) -> int:
+    if schema_cap is not None:
+        return schema_cap
     raw = os.environ.get("COLLAB_WIKI_MAX_PAGES", "").strip()
     if raw:
         try:
@@ -289,6 +349,13 @@ def lint(root: Path) -> list[Issue]:
     if "log.md" not in by_rel:
         issues.append(Issue("ERROR", "log.md", "root log is missing"))
 
+    custom_templates, schema_cap = _parse_schema_overrides(root)
+    allowed_types = set(PAGE_TYPES) | set(custom_templates.keys())
+    allowed_folders = set(DEFAULT_FOLDERS) | {folder for folder, _ in custom_templates.values()}
+    line_caps = dict(TEMPLATE_LINE_CAPS)
+    for c_kind, (_, c_lines) in custom_templates.items():
+        line_caps[c_kind] = c_lines
+
     concepts = [doc for doc in documents if not is_reserved(doc.rel)]
     for doc in concepts:
         if doc.frontmatter is None:
@@ -299,13 +366,17 @@ def lint(root: Path) -> list[Issue]:
         kind = doc.fields.get("type", "")
         slug = kind.lower().replace(" ", "-")
         if kind and doc.rel != "schema.md":
-            if slug not in PAGE_TYPES:
-                issues.append(Issue("WARNING", doc.rel, f"type {kind!r} is not one of: {', '.join(PAGE_TYPES)}"))
+            if slug not in allowed_types:
+                issues.append(
+                    Issue("WARNING", doc.rel, f"type {kind!r} is not one of: {', '.join(sorted(allowed_types))}")
+                )
             elif kind != slug:
                 issues.append(Issue("WARNING", doc.rel, f"type {kind!r} should be lowercase: {slug!r}"))
         top = doc.rel.split("/", 1)[0] if "/" in doc.rel else ""
-        if top and top not in DEFAULT_FOLDERS:
-            issues.append(Issue("WARNING", doc.rel, f"folder {top}/ is an older layout; new pages go in concepts/ or analyses/"))
+        if top and top not in allowed_folders:
+            issues.append(
+                Issue("WARNING", doc.rel, f"folder {top}/ is not declared in schema.md; new pages go in concepts/, analyses/, or a custom template folder")
+            )
         for key, value in timestamp_values(doc.frontmatter):
             if not parse_timestamp(value):
                 issues.append(Issue("ERROR", doc.rel, f"{key} must be an ISO 8601 timestamp with UTC offset"))
@@ -393,7 +464,7 @@ def lint(root: Path) -> list[Issue]:
         and not doc.rel.startswith("references/sources/")
         and not doc.rel.startswith(ARCHIVE_PREFIX)
     ]
-    cap = _max_active_pages()
+    cap = _max_active_pages(schema_cap)
     if len(active_concepts) > cap:
         issues.append(
             Issue(
@@ -413,7 +484,7 @@ def lint(root: Path) -> list[Issue]:
 
     for doc in active_concepts:
         kind = doc.fields.get("type", "").strip().lower()
-        line_cap = TEMPLATE_LINE_CAPS.get(kind, 200)
+        line_cap = line_caps.get(kind, 200)
         line_count = len(doc.text.splitlines())
         if line_count > line_cap:
             issues.append(

@@ -647,11 +647,16 @@ public final class CollaborationWikiUtils {
 							+ "or `reference` (Summary, Key Rules / Terms, Sources; max 150 lines).",
 					"- `analyses/` -> `decision` (Decision, Context & Options, Rationale, Date & Owner; max 120 lines) "
 							+ "or `analysis` (Takeaway, Findings, Comparison / Evidence; max 200 lines).",
+					"- Fallback: `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits.",
 					"- `references/sources/` -> immutable source captures (`source`).",
-					"- `_archive/` -> inactive pages older than 90 days moved out of `index.md`.", "", "## Governance",
+					"- `_archive/` -> inactive pages older than 90 days moved out of `index.md`.", "",
+					"## Custom Templates", "",
+					"Add user-defined templates here (or via `wiki.define_template(...)`) as `- `<type>` (`<folder>/`, max <N> lines): Heading 1, Heading 2, ...`.",
+					"", "## Governance",
 					"", "- Active page cap: " + maxActivePages() + " compiled pages.",
 					"- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates "
 							+ "instead of rewriting whole files.",
+					"- Omit empty sections rather than writing placeholder filler.",
 					"- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",
 					"- People bios, aliases, and agent behavior belong in the Working Entity Map, Memory, and Playbook - not standalone pages here.",
 					"", "## Naming", "",
