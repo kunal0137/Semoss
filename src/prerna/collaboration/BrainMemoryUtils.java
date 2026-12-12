@@ -711,6 +711,9 @@ public final class BrainMemoryUtils {
 			return;
 		}
 		try {
+			if (!BrainProfileUtils.learnsMemory(ownerId, ownerType)) {
+				return;
+			}
 			Timestamp now = CollaborationDbUtils.now();
 			List<Object> params = new ArrayList<>();
 			params.add(now);

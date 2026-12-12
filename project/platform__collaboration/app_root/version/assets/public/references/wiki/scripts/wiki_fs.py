@@ -873,6 +873,7 @@ class Wiki:
         self.write("index.md", "\n".join([
             "---",
             'okf_version: "0.2"',
+            "llm_wiki_version: 2",
             "---",
             "",
             "# " + title,

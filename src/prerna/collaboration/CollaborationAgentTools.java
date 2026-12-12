@@ -535,6 +535,9 @@ public final class CollaborationAgentTools {
 		}
 		try {
 			var owner = CollaborationDbUtils.ownerOf(user);
+			if (!BrainProfileUtils.learnsMemory(owner.getValue0(), owner.getValue1())) {
+				return;
+			}
 			String ownerId = owner.getValue0();
 			String ownerType = owner.getValue1();
 			switch (toolName) {

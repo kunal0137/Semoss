@@ -41,11 +41,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 
 import prerna.auth.User;
 
@@ -76,7 +78,12 @@ public final class CollaborationSignalUtils {
 
 	// In-memory snapshot of recently composed drafts so WorkSendEmail can diff against
 	// what the owner actually edited and sent.
-	private static final Map<String, DraftSnapshot> DRAFT_CACHE = new ConcurrentHashMap<>();
+	private static final Cache<DraftKey, DraftSnapshot> DRAFT_CACHE = Caffeine.newBuilder()
+			.maximumSize(MAX_DRAFT_CACHE).expireAfterWrite(java.time.Duration.ofMillis(DRAFT_CACHE_TTL_MS))
+			.scheduler(com.github.benmanes.caffeine.cache.Scheduler.systemScheduler()).build();
+
+	private record DraftKey(String ownerId, String ownerType, boolean email, String id) {
+	}
 
 	private CollaborationSignalUtils() {
 	}
@@ -99,15 +106,16 @@ public final class CollaborationSignalUtils {
 		}
 		try {
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+			if (!BrainProfileUtils.learnsMemory(owner.getValue0(), owner.getValue1())) {
+				return;
+			}
 			long now = System.currentTimeMillis();
-			pruneDraftCache(now);
 			DraftSnapshot snap = new DraftSnapshot(owner.getValue0(), owner.getValue1(), roomId, openEmailId,
 					safeText(to, 200), safeText(cc, 200), safeText(subject, 200), safeText(body, 2000), now);
-			if (openEmailId != null && !openEmailId.isBlank()) {
-				DRAFT_CACHE.put(draftKey(owner.getValue0(), owner.getValue1(), openEmailId.trim()), snap);
-			}
-			if (roomId != null && !roomId.isBlank()) {
-				DRAFT_CACHE.put(draftRoomKey(owner.getValue0(), owner.getValue1(), roomId.trim()), snap);
+			synchronized (DRAFT_CACHE) {
+				for (DraftKey key : keys(snap)) {
+					DRAFT_CACHE.put(key, snap);
+				}
 			}
 		} catch (RuntimeException e) {
 			classLogger.debug("Could not snapshot composed draft: {}", e.getMessage());
@@ -125,13 +133,7 @@ public final class CollaborationSignalUtils {
 		}
 		try {
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-			DraftSnapshot before = null;
-			if (openEmailId != null && !openEmailId.isBlank()) {
-				before = DRAFT_CACHE.remove(draftKey(owner.getValue0(), owner.getValue1(), openEmailId.trim()));
-			}
-			if (before == null && roomId != null && !roomId.isBlank()) {
-				before = DRAFT_CACHE.remove(draftRoomKey(owner.getValue0(), owner.getValue1(), roomId.trim()));
-			}
+			DraftSnapshot before = lookup(owner, roomId, openEmailId, true);
 			if (before == null) {
 				return;
 			}
@@ -261,7 +263,8 @@ public final class CollaborationSignalUtils {
 
 	public static void record(String ownerId, String ownerType, String kind, String roomId, String fingerprint,
 			Map<String, Object> payload) {
-		if (ownerId == null || ownerType == null || kind == null || kind.isBlank()) {
+		if (ownerId == null || ownerType == null || kind == null || kind.isBlank()
+				|| !BrainProfileUtils.learnsMemory(ownerId, ownerType)) {
 			return;
 		}
 		String json = CollaborationDbUtils.toJson(payload == null ? Map.of() : payload);
@@ -426,19 +429,43 @@ public final class CollaborationSignalUtils {
 		return "";
 	}
 
-	private static String draftKey(String ownerId, String ownerType, String openEmailId) {
-		return ownerType + ":" + ownerId + ":email:" + openEmailId;
-	}
-
-	private static String draftRoomKey(String ownerId, String ownerType, String roomId) {
-		return ownerType + ":" + ownerId + ":room:" + roomId;
-	}
-
-	private static void pruneDraftCache(long now) {
-		if (DRAFT_CACHE.size() < MAX_DRAFT_CACHE) {
-			return;
+	private static List<DraftKey> keys(DraftSnapshot snap) {
+		List<DraftKey> keys = new ArrayList<>(2);
+		if (snap.openEmailId() != null && !snap.openEmailId().isBlank()) {
+			keys.add(new DraftKey(snap.ownerId(), snap.ownerType(), true, snap.openEmailId().trim()));
 		}
-		DRAFT_CACHE.entrySet().removeIf(e -> now - e.getValue().capturedAtMs() > DRAFT_CACHE_TTL_MS);
+		if (snap.roomId() != null && !snap.roomId().isBlank()) {
+			keys.add(new DraftKey(snap.ownerId(), snap.ownerType(), false, snap.roomId().trim()));
+		}
+		return keys;
+	}
+
+	public static boolean hasDraft(User user, String roomId, String emailId) {
+		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+		return lookup(owner, roomId, emailId, false) != null
+				&& BrainProfileUtils.learnsMemory(owner.getValue0(), owner.getValue1());
+	}
+
+	private static DraftSnapshot lookup(Pair<String, String> owner, String roomId, String emailId, boolean consume) {
+		synchronized (DRAFT_CACHE) {
+			String id = owner.getValue0();
+			String type = owner.getValue1();
+			boolean named = emailId != null && !emailId.isBlank();
+			DraftSnapshot snap = named ? DRAFT_CACHE.getIfPresent(new DraftKey(id, type, true, emailId.trim())) : null;
+			if (snap == null && roomId != null && !roomId.isBlank()) {
+				snap = DRAFT_CACHE.getIfPresent(new DraftKey(id, type, false, roomId.trim()));
+				// A newly composed draft may not have an editor id yet.
+				if (named && snap != null && snap.openEmailId() != null && !snap.openEmailId().isBlank()) {
+					return null;
+				}
+			}
+			if (consume && snap != null) {
+				for (DraftKey key : keys(snap)) {
+					DRAFT_CACHE.asMap().remove(key, snap);
+				}
+			}
+			return snap;
+		}
 	}
 
 	private static String safeText(String s, int max) {

@@ -314,6 +314,8 @@ class CollaborationSelfLearningDbUnitTests {
 		Map<String, Object> resolved = CollaborationConsolidation.resolveProposal(user,
 				String.valueOf(guardrailProp.get("id")), "accept");
 		assertEquals("accepted", resolved.get("status"));
+		assertThrows(IllegalArgumentException.class, () -> CollaborationConsolidation.resolveProposal(user,
+				String.valueOf(guardrailProp.get("id")), "accept"));
 		assertTrue(CollaborationPlaybookUtils.load(ownerId, ownerType, Set.of(CollaborationPlaybookUtils.ACTIVE))
 				.stream().anyMatch(r -> CollaborationPlaybookUtils.GUARDRAIL.equals(r.category()) && r.confirmed()));
 	}
@@ -329,7 +331,8 @@ class CollaborationSelfLearningDbUnitTests {
 		}
 		IModelEngine mockModel = mock(IModelEngine.class);
 		when(mockModel.ask(anyString(), anyString(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse(
-				"{\"rules\": [{\"text\": \"Skip pleasantry openers and keep internal follow-ups under 2 sentences.\", \"audience\": \"internal\"}]}",
+				"{\"rules\": [{\"text\": \"Skip pleasantry openers and keep internal follow-ups under 2 sentences.\", \"audience\": \"internal\", \"signalIds\": [\"d1\",\"d2\",\"d3\"]},"
+						+ "{\"text\":\"Always use bullets.\",\"audience\":\"all\",\"signalIds\":[\"d1\",\"d1\",\"fake\"]}]}",
 				10, 10));
 		try (MockedStatic<BrainTopicModel> topicModel = mockStatic(BrainTopicModel.class);
 				MockedStatic<Utility> util = mockStatic(Utility.class)) {
@@ -441,6 +444,143 @@ class CollaborationSelfLearningDbUnitTests {
 			try (var walk = Files.walk(tempAssets)) {
 				walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
 			}
+		}
+	}
+
+	@Test
+	void disabledLearningStopsPassiveCollectionAndConsolidation() {
+		CollaborationDbUtils.update("INSERT INTO BRAIN_SETTINGS (OWNER_ID, OWNER_TYPE, MEMORY_LEARN) VALUES (?, ?, ?)",
+				ownerId, ownerType, false);
+		CollaborationSignalUtils.snapshotComposedDraft(user, "disabled", "disabled", "", "", "", "Original draft");
+		CollaborationSignalUtils.recordApprovalRejection(user, "disabled", "SendEmail", "No");
+		assertEquals("learning disabled", CollaborationConsolidation.runNow(user).get("skipped"));
+		CollaborationDbUtils.update("UPDATE BRAIN_SETTINGS SET MEMORY_LEARN = ?", true);
+		assertFalse(CollaborationSignalUtils.hasDraft(user, "disabled", "disabled"));
+		assertEquals(0, CollaborationSignalUtils.countUnprocessed(ownerId, ownerType));
+	}
+
+	@Test
+	void consumingDraftInvalidatesBothKeysAndPreservesNewerRoomDraft() {
+		CollaborationSignalUtils.snapshotComposedDraft(user, "shared", "a", "", "", "", "Original draft A");
+		CollaborationSignalUtils.snapshotComposedDraft(user, "shared", "b", "", "", "", "Original draft B");
+		assertFalse(CollaborationSignalUtils.hasDraft(user, "shared", "unknown"));
+		CollaborationSignalUtils.recordDraftSentDelta(user, "shared", "a", "", "", "", "Updated draft A");
+		assertFalse(CollaborationSignalUtils.hasDraft(user, "shared", "a"));
+		assertTrue(CollaborationSignalUtils.hasDraft(user, "shared", null));
+		CollaborationSignalUtils.recordDraftSentDelta(user, "shared", null, "", "", "", "Updated draft B");
+		assertFalse(CollaborationSignalUtils.hasDraft(user, "shared", "b"));
+		assertEquals(2, CollaborationSignalUtils.countUnprocessed(ownerId, ownerType));
+	}
+
+	@Test
+	void workflowEvidenceSurvivesSeparatePassesAndCannotBeReplayed() {
+		for (int i = 1; i <= 3; i++) {
+			CollaborationSignalUtils.recordWorkflowPattern(user, "room" + i, List.of("SearchMail", "ReadThread", "ListChats"), null);
+			assertEquals(i == 3 ? 1 : 0, CollaborationConsolidation.distillWorkflowPatterns(ownerId, ownerType));
+		}
+		assertEquals(0, CollaborationSignalUtils.countUnprocessed(ownerId, ownerType));
+		assertEquals(0, CollaborationConsolidation.distillWorkflowPatterns(ownerId, ownerType));
+	}
+
+	@Test
+	void staleMergeRollsBackEveryChangeAndDismissalIsFinal() {
+		String first = (String) BrainMemoryUtils.saveMemory(user, Map.of("text", "Team meets Monday.")).get("id");
+		String second = (String) BrainMemoryUtils.saveMemory(user, Map.of("text", "Meeting is at noon.")).get("id");
+		Map<String, String> versions = new java.util.LinkedHashMap<>();
+		for (String id : List.of(first, second)) {
+			versions.put(id, BrainMemoryUtils.find(ownerId, ownerType, id).updatedAt().toInstant().toString());
+		}
+		var proposal = CollaborationConsolidation.openProposal(ownerId, ownerType,
+				CollaborationConsolidation.KIND_MEMORY_MERGE, "Merge", "Duplicate",
+				Map.of("memoryVersions", versions, "text", "Team meets Monday at noon."), "merge-test");
+		BrainMemoryUtils.saveMemory(user, Map.of("id", second, "text", "Meeting moved to Tuesday."));
+		assertThrows(IllegalArgumentException.class,
+				() -> CollaborationConsolidation.resolveProposal(user, proposal.id(), "accept"));
+		assertEquals(2, BrainMemoryUtils.load(ownerId, ownerType, Set.of(BrainMemoryUtils.ACTIVE)).size());
+		assertEquals(BrainMemoryUtils.ACTIVE, BrainMemoryUtils.find(ownerId, ownerType, first).state());
+		assertEquals("Meeting moved to Tuesday.", BrainMemoryUtils.find(ownerId, ownerType, second).text());
+		CollaborationConsolidation.resolveProposal(user, proposal.id(), "dismiss");
+		assertThrows(IllegalArgumentException.class,
+				() -> CollaborationConsolidation.resolveProposal(user, proposal.id(), "dismiss"));
+	}
+
+	@Test
+	void staleWikiProposalCannotOverwriteOwnerPage(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+			assets.when(() -> AssetUtility.getUserAssetFolder(anyString(), anyString())).thenReturn(root.toString());
+			doReturn("wiki-test").when(user).getAssetProjectId(any());
+			var proposal = CollaborationConsolidation.openProposal(ownerId, ownerType,
+					CollaborationConsolidation.KIND_WIKI_CREATE, "Atlas", "Recurring",
+					Map.of("slug", "atlas", "title", "Atlas", "description", "Generated"), "atlas");
+			Path page = root.resolve("llm-wiki/concepts/atlas.md");
+			Files.createDirectories(page.getParent());
+			Files.writeString(page, "Owner edits");
+			assertThrows(IllegalArgumentException.class,
+					() -> CollaborationConsolidation.resolveProposal(user, proposal.id(), "accept"));
+			assertEquals("Owner edits", Files.readString(page));
+			CollaborationConsolidation.resolveProposal(user, proposal.id(), "dismiss");
+		}
+	}
+
+	@Test
+	void manualNotesLifecyclePreservesCustomContent(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+			assets.when(() -> AssetUtility.getUserAssetFolder(anyString(), anyString())).thenReturn(root.toString());
+			doReturn("manual-notes").when(user).getAssetProjectId(any());
+			BrainProfileUtils.saveProfile(user, Map.of("name", "Taylor", "workContext", "Atlas: Renewal"));
+			assertEquals("initialize", CollaborationWikiUtils.listBundle(user).get("setupState"));
+			CollaborationWikiUtils.setupNotes(user, "initialize");
+			Path wiki = root.resolve("llm-wiki");
+			Path index = wiki.resolve("index.md");
+			Path schema = wiki.resolve("schema.md");
+			assertTrue(Files.readString(index).contains("Taylor's notes"));
+			assertEquals(2, CollaborationWikiUtils.listBundle(user).get("wikiVersion"));
+			assertEquals(0L, CollaborationWikiUtils.listBundle(user).get("activePageCount"));
+			Files.writeString(index, "---\nokf_version: \"0.2\"\nowner: Taylor\n---\n\n# Owner title\n");
+			String custom = "## Custom Templates\n\n- Owner template\n";
+			Files.writeString(schema, custom);
+			assertEquals("upgrade", CollaborationWikiUtils.listBundle(user).get("setupState"));
+			CollaborationWikiUtils.setupNotes(user, "upgrade");
+			assertTrue(Files.readString(index).contains("llm_wiki_version: 2"));
+			assertTrue(Files.readString(index).contains("# Owner title"));
+			assertTrue(Files.readString(index).contains("owner: Taylor"));
+			assertTrue(Files.readString(schema).startsWith(custom));
+			assertEquals(false, CollaborationWikiUtils.setupNotes(user, "upgrade").get("changed"));
+			BrainMemoryUtils.saveMemory(user, Map.of("text", "The review takes place on Mondays."));
+			CollaborationWikiUtils.setupNotes(user, "build");
+			Path note = wiki.resolve("concepts/work-overview.md");
+			assertTrue(Files.readString(note).contains("Atlas: Renewal"));
+			assertTrue(Files.readString(note).contains("Mondays"));
+			assertTrue(Files.readString(index).contains("/concepts/work-overview.md"));
+			Files.writeString(note, "My own content");
+			assertEquals(false, CollaborationWikiUtils.setupNotes(user, "build").get("changed"));
+			Files.delete(index);
+			assertEquals("repair", CollaborationWikiUtils.listBundle(user).get("setupState"));
+			CollaborationWikiUtils.setupNotes(user, "repair");
+			assertTrue(Files.readString(index).contains("/concepts/work-overview.md"));
+			assertEquals("My own content", Files.readString(note));
+			assertTrue(Files.readString(schema).startsWith(custom));
+			Files.writeString(index, "---\nllm_wiki_version: 99\n---\n");
+			assertThrows(IllegalArgumentException.class, () -> CollaborationWikiUtils.setupNotes(user, "upgrade"));
+			assertEquals(99, CollaborationWikiUtils.listBundle(user).get("wikiVersion"));
+		}
+	}
+
+	@Test
+	void starterNotesWorkWithoutProfileContextOrMemories(@org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+		try (MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+			assets.when(() -> AssetUtility.getUserAssetFolder(anyString(), anyString())).thenReturn(root.toString());
+			doReturn("empty-notes").when(user).getAssetProjectId(any());
+			BrainProfileUtils.saveProfile(user, Map.of("name", "Jones, Taylor"));
+			CollaborationWikiUtils.setupNotes(user, "initialize");
+			Path wiki = root.resolve("llm-wiki");
+			assertTrue(Files.readString(wiki.resolve("index.md")).contains("Taylor's notes"));
+			assertEquals(true, CollaborationWikiUtils.setupNotes(user, "build").get("changed"));
+			String note = Files.readString(wiki.resolve("concepts/work-overview.md"));
+			assertTrue(note.contains("## Getting started"));
+			assertFalse(note.contains("## Confirmed facts"));
+			assertTrue(Files.readString(wiki.resolve("index.md")).contains("/concepts/work-overview.md"));
+			assertEquals(false, CollaborationWikiUtils.setupNotes(user, "build").get("changed"));
 		}
 	}
 }
