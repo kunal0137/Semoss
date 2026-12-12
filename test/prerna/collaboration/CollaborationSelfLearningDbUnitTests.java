@@ -36,10 +36,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -67,6 +71,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
+import prerna.util.AssetUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -120,7 +125,7 @@ class CollaborationSelfLearningDbUnitTests {
 		token.setProvider(AuthProvider.NATIVE);
 		token.setName("Kunal Patel");
 		token.setEmail("kunal@example.com");
-		user = new User();
+		user = spy(new User());
 		user.setAccessToken(token);
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		ownerId = owner.getValue0();
@@ -395,5 +400,47 @@ class CollaborationSelfLearningDbUnitTests {
 		assertNotNull(routineEntities);
 		assertTrue(routineEntities.contains("Cedric Ballard"));
 		assertTrue(routineEntities.contains("Pinewater EHS Permit"));
+	}
+
+	@Test
+	void finishSetupInitializesOpenSchemaWikiAndSeedsEntities() throws Exception {
+		Path tempAssets = Files.createTempDirectory("collab-onboarding-wiki-");
+		try (MockedStatic<AssetUtility> assetUtil = mockStatic(AssetUtility.class)) {
+			assetUtil.when(() -> AssetUtility.getUserAssetFolder(anyString(), anyString()))
+					.thenReturn(tempAssets.toString());
+			doReturn("asset-proj-1").when(user).getAssetProjectId(any());
+
+			BrainProfileUtils.saveProfile(user, Map.of(
+					"name", "Marcus Vance",
+					"role", Map.of("value", "Enterprise Account Executive"),
+					"timezone", "America/Chicago",
+					"workContext", "Acme Workflow Expansion: Stage 3 security review\nBeacon Renewal: Q4 multi-year upsell"));
+			CollaborationDbUtils.update(
+					"INSERT INTO BRAIN_PERSON (OWNER_ID, OWNER_TYPE, PERSON_ID, EMAIL_NORM, DISPLAY_NAME, JOB_TITLE, IS_VIP) "
+							+ "VALUES (?, ?, ?, ?, ?, ?, ?)",
+					ownerId, ownerType, "p-se", "nina@longacre.example", "Nina Patel", "Solutions Engineer", true);
+
+			Map<String, Object> status = BrainConnection.finishSetup(user);
+			assertEquals(Boolean.TRUE, status.get("setupDone"));
+
+			// Real schema.md initialized on disk with open-world custom templates & note fallback
+			Path schemaPath = tempAssets.resolve("llm-wiki").resolve("schema.md");
+			assertTrue(Files.isRegularFile(schemaPath));
+			String schema = Files.readString(schemaPath);
+			assertTrue(schema.contains("## Custom Templates"));
+			assertTrue(schema.contains("Fallback: `note`"));
+			assertTrue(schema.contains("Omit empty sections"));
+
+			// Deterministic entity seeding populated both workstreams + VIP person
+			List<Entity> seeded = CollaborationEntityUtils.load(ownerId, ownerType,
+					Set.of(CollaborationEntityUtils.ACTIVE));
+			assertTrue(seeded.stream().anyMatch(e -> "Acme Workflow Expansion".equals(e.canonicalName()) && e.confirmed()));
+			assertTrue(seeded.stream().anyMatch(e -> "Beacon Renewal".equals(e.canonicalName()) && e.confirmed()));
+			assertTrue(seeded.stream().anyMatch(e -> "Nina Patel".equals(e.canonicalName()) && e.confirmed()));
+		} finally {
+			try (var walk = Files.walk(tempAssets)) {
+				walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+			}
+		}
 	}
 }

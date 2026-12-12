@@ -61,7 +61,9 @@ may appear masked as `$USER_IF/...` or `$IF/...`; that confirms `USER_ROOT` reso
 | `wiki.find_collisions(title, slug="")` | Check for near-duplicate active pages before creating a new one |
 | `wiki.read(path)` | Read a page as UTF-8 text |
 | `wiki.search(pattern, regex=False, limit=50)` | Case-insensitive filename and content search with line numbers |
-| `wiki.create_from_template(page_type, slug, title, description, sections, tags=None, sources=None)` | Preferred way to create a new page (`workstream`, `reference`, `decision`, `analysis`); enforces page cap, line cap, and collision check, and updates `index.md` + `log.md` |
+| `wiki.templates()` | Effective templates: 4 defaults + `note` fallback + any user-defined templates in `schema.md` |
+| `wiki.define_template(page_type, headings, folder="concepts", max_lines=150)` | Register or update a user-requested custom template in `schema.md` so `create_from_template()` and `lint()` honor it |
+| `wiki.create_from_template(page_type, slug, title, description, sections, tags=None, sources=None)` | Preferred way to create a new page (default template, custom `schema.md` template, or fallback `note`); omits empty sections, enforces page cap, line cap, and collision check, and updates `index.md` + `log.md` |
 | `wiki.patch_section(path, heading, content, mode="replace"\|"append")` | Preferred way to update an existing page: surgically replaces or appends one `## Heading`, keeping frontmatter, other sections, and footnotes intact |
 | `wiki.archive_page(path, reason)` | Move an inactive page to `_archive/` and remove it from `index.md` |
 | `wiki.write(path, text)` | Full write (refuses to overwrite `references/sources/` and enforces active page cap) |
@@ -88,9 +90,11 @@ both `collaboration` and standalone `llm-wiki` tools:
      `sources[]` and matching `[^id]` footnotes.
 2. **Layer 2 - Compiled Wiki Pages (Bounded & Templated)**:
    - Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files with `wiki.write(...)`.
-   - Use one of the 4 fixed templates:
+   - Prefer one of the 4 default templates (or any user-defined template under `## Custom Templates` in `schema.md`):
      - `concepts/` -> `workstream` (`Overview`, `Key People & Sources`, `Decisions`, `Open Questions`; max 150 lines) or `reference` (`Summary`, `Key Rules / Terms`, `Sources`; max 150 lines).
      - `analyses/` -> `decision` (`Decision`, `Context & Options`, `Rationale`, `Date & Owner`; max 120 lines) or `analysis` (`Takeaway`, `Findings`, `Comparison / Evidence`; max 200 lines).
+     - **User-defined templates:** When the owner wants a recurring shape for their role (e.g. `deal`, `account`, `candidate`), register it once with `wiki.define_template(...)` so `schema.md`, `create_from_template(...)`, and `wiki.lint()` all recognize it.
+     - **Fallback (`note`):** Use `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits. Always omit empty sections rather than writing placeholder filler.
    - **Active page cap (default 40):** Check `wiki.find_collisions(title, slug)` before creating a new page. Patch existing pages rather than creating duplicates, and archive cold pages (`>90 days` untouched) via `wiki.archive_page(...)` into `_archive/`.
    - Do not create standalone person bios or agent-behavior rules here: who someone is lives in the Working Entity Map and Memory, and how the assistant behaves lives in the Playbook.
    - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`, `description`, `tags`, `sources`, `generated`), root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]` footnotes. Do not use Obsidian `[[wikilinks]]`.

@@ -39,7 +39,8 @@ ARCHIVE_LOG = re.compile(r"^log-\d{4}\.md$")
 SYSTEM_FILES = {"index.md", "log.md", "schema.md"}
 DEFAULT_MAX_ACTIVE_PAGES = 40
 
-# Constrained page templates (folder, mandatory H2 headings, max line cap)
+# Default page templates (folder, canonical H2 headings, max line cap).
+# Users can add or override templates in schema.md under `## Custom Templates`.
 TEMPLATES: dict[str, dict] = {
     "workstream": {
         "folder": "concepts",
@@ -61,7 +62,77 @@ TEMPLATES: dict[str, dict] = {
         "headings": ["Takeaway", "Findings", "Comparison / Evidence"],
         "max_lines": 200,
     },
+    # Last-resort fallback for one-off notes that don't fit a template; still enforces all caps & frontmatter.
+    "note": {
+        "folder": "concepts",
+        "headings": [],
+        "max_lines": 150,
+    },
 }
+
+CUSTOM_TEMPLATE_LINE = re.compile(
+    r"^\s*-\s*`([a-z0-9][a-z0-9-]*)`\s*(?:\(([^)]*)\))?\s*:\s*(.+?)\s*$"
+)
+SCHEMA_CAP_LINE = re.compile(r"Active page cap\s*:\s*(\d+)", re.IGNORECASE)
+EMPTY_PLACEHOLDERS = {
+    "_none recorded yet._",
+    "none recorded yet.",
+    "none recorded yet",
+    "none recorded.",
+    "none recorded",
+    "none.",
+    "none",
+    "n/a",
+    "- none",
+    "- n/a",
+}
+
+
+def parse_schema_config(schema_text: str | None) -> tuple[dict[str, dict], int | None]:
+    """Parse user-defined custom templates and optional active page cap from schema.md."""
+    if not schema_text:
+        return {}, None
+    custom: dict[str, dict] = {}
+    cap_override: int | None = None
+    m_cap = SCHEMA_CAP_LINE.search(schema_text)
+    if m_cap:
+        try:
+            cap_override = max(5, min(200, int(m_cap.group(1))))
+        except ValueError:
+            cap_override = None
+    in_custom = False
+    for line in schema_text.splitlines():
+        if re.match(r"^##\s+Custom Templates\s*$", line, re.IGNORECASE):
+            in_custom = True
+            continue
+        if in_custom and line.startswith("## "):
+            in_custom = False
+            continue
+        if not in_custom:
+            continue
+        m = CUSTOM_TEMPLATE_LINE.match(line)
+        if not m:
+            continue
+        kind = m.group(1).strip().lower()
+        meta = (m.group(2) or "").strip()
+        headings_raw = m.group(3).strip()
+        folder = "concepts"
+        max_lines = 150
+        if meta:
+            m_folder = re.search(r"`?([a-z0-9][a-z0-9-]*)/`?", meta)
+            if m_folder and m_folder.group(1) not in {"_archive", "references"}:
+                folder = m_folder.group(1)
+            m_lines = re.search(r"max\s+(\d+)\s+lines?", meta, re.IGNORECASE)
+            if m_lines:
+                max_lines = max(40, min(400, int(m_lines.group(1))))
+        headings = [h.strip() for h in re.split(r"[,;|]", headings_raw) if h.strip()]
+        custom[kind] = {"folder": folder, "headings": headings, "max_lines": max_lines}
+    return custom, cap_override
+
+
+def _is_empty_section(text: str) -> bool:
+    norm = (text or "").strip().lower()
+    return not norm or norm in EMPTY_PLACEHOLDERS
 
 STOP_WORDS = {
     "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "with", "at",
@@ -174,6 +245,84 @@ class Wiki:
             return False
         return True
 
+    def templates(self) -> dict[str, dict]:
+        """Return effective templates: built-in defaults merged with any custom types in schema.md."""
+        merged = {k: dict(v) for k, v in TEMPLATES.items()}
+        schema_path = self.root / "schema.md"
+        if schema_path.is_file():
+            try:
+                custom, _ = parse_schema_config(schema_path.read_text(encoding="utf-8"))
+                merged.update(custom)
+            except OSError:
+                pass
+        return merged
+
+    def effective_max_active_pages(self) -> int:
+        schema_path = self.root / "schema.md"
+        if schema_path.is_file():
+            try:
+                _, cap_override = parse_schema_config(schema_path.read_text(encoding="utf-8"))
+                if cap_override is not None:
+                    return cap_override
+            except OSError:
+                pass
+        return max_active_pages()
+
+    def define_template(
+        self,
+        page_type: str,
+        headings: list[str],
+        folder: str = "concepts",
+        max_lines: int = 150,
+    ) -> dict:
+        """Register or update a custom page template in schema.md so create_from_template() and lint() honor it."""
+        kind = (page_type or "").strip().lower()
+        if not SLUG.match(kind) or kind in {"source"}:
+            raise ValueError("custom page_type must be lowercase kebab-case: " + str(page_type))
+        clean_folder = (folder or "concepts").strip().strip("/").lower()
+        if not SLUG.match(clean_folder) or clean_folder in {"_archive", "references"}:
+            raise ValueError("folder must be lowercase kebab-case (e.g. concepts, analyses, deals): " + str(folder))
+        clean_headings = [str(h).strip() for h in (headings or []) if str(h).strip()]
+        if not clean_headings:
+            raise ValueError("headings must contain at least one section title")
+        bounded_lines = max(40, min(400, int(max_lines)))
+        schema_path = self.path("schema.md")
+        if not schema_path.is_file():
+            raise FileNotFoundError("schema.md not found; initialize the wiki first")
+        entry = f"- `{kind}` (`{clean_folder}/`, max {bounded_lines} lines): " + ", ".join(clean_headings)
+        lines = schema_path.read_text(encoding="utf-8").splitlines()
+        heading_idx = next(
+            (i for i, ln in enumerate(lines) if re.match(r"^##\s+Custom Templates\s*$", ln, re.IGNORECASE)),
+            -1,
+        )
+        if heading_idx >= 0:
+            end_idx = next((i for i in range(heading_idx + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+            replaced = False
+            for i in range(heading_idx + 1, end_idx):
+                m = CUSTOM_TEMPLATE_LINE.match(lines[i])
+                if m and m.group(1).strip().lower() == kind:
+                    lines[i] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                # Replace placeholder bullet if present
+                for i in range(heading_idx + 1, end_idx):
+                    if lines[i].strip().lower().startswith("add user-defined templates"):
+                        lines[i] = entry
+                        replaced = True
+                        break
+            if not replaced:
+                insert_at = end_idx
+                while insert_at > heading_idx + 1 and not lines[insert_at - 1].strip():
+                    insert_at -= 1
+                lines.insert(insert_at, entry)
+        else:
+            lines.extend(["", "## Custom Templates", "", entry])
+        schema_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        self.path(clean_folder).mkdir(parents=True, exist_ok=True)
+        self.prepend_log(f"- **Schema**: Defined custom template `{kind}` (`{clean_folder}/`, max {bounded_lines} lines).")
+        return {"type": kind, "folder": clean_folder, "headings": clean_headings, "max_lines": bounded_lines}
+
     def active_pages(self) -> list[str]:
         """Sorted active compiled Markdown pages (excluding system files, sources, and _archive/)."""
         return [rel for rel in self.list() if self._is_active_compiled(rel)]
@@ -212,8 +361,8 @@ class Wiki:
         return {"wiki_root": str(self.root), "exists": self.exists(), "user_assets": str(self.assets)}
 
     def orient(self, log_chars: int = 2000) -> dict:
-        """One-call orientation: existence, active/archived pages, cap, index, schema and newest log."""
-        cap = max_active_pages()
+        """One-call orientation: existence, active/archived pages, cap, templates, index, schema and newest log."""
+        cap = self.effective_max_active_pages()
         if not self.exists():
             return {"exists": False, "pages": self.list() if self.root.exists() else [], "max_active_pages": cap}
         readable = lambda rel: self.read(rel) if self.path(rel).is_file() else None
@@ -225,6 +374,7 @@ class Wiki:
             "active_pages": active,
             "active_count": len(active),
             "max_active_pages": cap,
+            "templates": self.templates(),
             "index": readable("index.md"),
             "schema": readable("schema.md"),
             "log": log[:log_chars] if log else None,
@@ -266,7 +416,7 @@ class Wiki:
             raise PermissionError("source captures are immutable; capture a new version instead: " + rel)
         rel_norm = self._rel(p)
         if not p.exists() and not allow_over_cap and self._is_active_compiled(rel_norm):
-            cap = max_active_pages()
+            cap = self.effective_max_active_pages()
             active = self.active_pages()
             if len(active) >= cap:
                 raise ValueError(
@@ -288,15 +438,19 @@ class Wiki:
         sources: list[dict] | None = None,
         force: bool = False,
     ) -> dict:
-        """Create a new compiled page from a fixed template, enforcing caps and duplicate-title checks."""
+        """Create a new compiled page from a default or schema.md custom template (or fallback `note`).
+
+        Enforces active page cap, line cap, frontmatter, and near-duplicate collision checks, and omits empty sections.
+        """
+        templates = self.templates()
         kind = (page_type or "").strip().lower()
-        if kind not in TEMPLATES:
-            raise ValueError("page_type must be one of: " + ", ".join(sorted(TEMPLATES)))
+        if kind not in templates:
+            raise ValueError("page_type must be one of: " + ", ".join(sorted(templates)))
         if not SLUG.match(slug or ""):
             raise ValueError("slug must be lowercase kebab-case: " + str(slug))
         if not (title or "").strip():
             raise ValueError("title is required")
-        tmpl = TEMPLATES[kind]
+        tmpl = templates[kind]
         rel = f"{tmpl['folder']}/{slug}.md"
         if self.path(rel).exists():
             raise FileExistsError(f"page already exists: {rel}; use patch_section() to update it")
@@ -308,7 +462,7 @@ class Wiki:
                     f"near-duplicate page exists ({top['path']}: {top['title']}, overlap={top['overlap']}); "
                     f"update it with patch_section() or pass force=True"
                 )
-        cap = max_active_pages()
+        cap = self.effective_max_active_pages()
         active = self.active_pages()
         if len(active) >= cap:
             raise ValueError(
@@ -339,13 +493,35 @@ class Wiki:
             front_lines.append("sources: []")
         front_lines.append(f"generated: {{ by: {GENERATOR}, at: {now} }}")
         front_lines.append("---")
-        provided = {k.strip().lower(): _normalize_section_value(v) for k, v in (sections or {}).items()}
-        body_lines = ["", f"# {title.strip()}", ""]
+
+        # Normalize caller sections, omit empty/placeholder sections, preserve template order then any custom headings
+        ordered_sections: list[tuple[str, str]] = []
+        raw_sections = sections or {}
+        provided_by_lower: dict[str, tuple[str, str]] = {}
+        for k, v in raw_sections.items():
+            heading_name = str(k or "").strip().lstrip("#").strip()
+            val = _normalize_section_value(v)
+            if heading_name and not _is_empty_section(val):
+                provided_by_lower[heading_name.lower()] = (heading_name, val)
+
+        used_keys: set[str] = set()
         for heading in tmpl["headings"]:
+            key = heading.lower()
+            if key in provided_by_lower:
+                ordered_sections.append((heading, provided_by_lower[key][1]))
+                used_keys.add(key)
+        for key, (orig_heading, val) in provided_by_lower.items():
+            if key not in used_keys:
+                ordered_sections.append((orig_heading, val))
+
+        if not ordered_sections:
+            raise ValueError(f"{kind} page requires at least one non-empty section")
+
+        body_lines = ["", f"# {title.strip()}", ""]
+        for heading, content in ordered_sections:
             body_lines.append(f"## {heading}")
             body_lines.append("")
-            content = provided.get(heading.lower(), "")
-            body_lines.append(content if content else "_None recorded yet._")
+            body_lines.append(content)
             body_lines.append("")
         full_text = "\n".join(front_lines + body_lines).rstrip() + "\n"
         line_count = len(full_text.splitlines())
@@ -437,11 +613,12 @@ class Wiki:
                     lines[i] = re.sub(r"\bat\s*:\s*[^,}\r\n]+", "at: " + now, lines[i])
                     break
         updated_text = "\n".join(lines).rstrip() + "\n"
-        # Enforce template line cap when type is a template type
+        # Enforce template line cap when type is a default or schema.md custom template
         m_type = re.search(r"^type\s*:\s*(\S+)", updated_text, re.M)
         kind = m_type.group(1).strip().lower() if m_type else ""
-        if kind in TEMPLATES:
-            cap = TEMPLATES[kind]["max_lines"]
+        templates = self.templates()
+        if kind in templates:
+            cap = templates[kind]["max_lines"]
             n_lines = len(updated_text.splitlines())
             if n_lines > cap:
                 raise ValueError(
@@ -476,7 +653,13 @@ class Wiki:
         raw = idx.read_text(encoding="utf-8")
         if f"(/{rel})" in raw or f"({rel})" in raw:
             return
-        heading = "## Analyses" if rel.startswith("analyses/") else "## Concepts"
+        top = rel.split("/", 1)[0] if "/" in rel else ""
+        if top == "analyses":
+            heading = "## Analyses"
+        elif top == "concepts" or not top:
+            heading = "## Concepts"
+        else:
+            heading = "## " + top.replace("-", " ").title()
         entry = f"- [{title}](/{rel})" + (f" - {summary}" if summary else "")
         lines = raw.splitlines()
         if heading in lines:
@@ -666,13 +849,19 @@ class Wiki:
             "",
             "- `concepts/` -> `workstream` (Overview, Key People & Sources, Decisions, Open Questions; max 150 lines) or `reference` (Summary, Key Rules / Terms, Sources; max 150 lines).",
             "- `analyses/` -> `decision` (Decision, Context & Options, Rationale, Date & Owner; max 120 lines) or `analysis` (Takeaway, Findings, Comparison / Evidence; max 200 lines).",
+            "- Fallback: `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits.",
             "- `references/sources/` -> immutable source captures (`source`).",
             "- `_archive/` -> inactive pages older than 90 days moved out of `index.md`.",
+            "",
+            "## Custom Templates",
+            "",
+            "Add user-defined templates here (or via `wiki.define_template(...)`) as `- `<type>` (`<folder>/`, max <N> lines): Heading 1, Heading 2, ...`.",
             "",
             "## Governance",
             "",
             f"- Active page cap: {max_active_pages()} compiled pages.",
             "- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files.",
+            "- Omit empty sections rather than writing placeholder filler.",
             "- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",
             "- People bios, aliases, and agent behavior belong in the Working Entity Map, Memory, and Playbook - not standalone pages here.",
             "",
@@ -740,7 +929,7 @@ class Wiki:
             "orphans": orphans,
             "cold_pages": cold_pages,
             "active_pages": len(self.active_pages()),
-            "max_active_pages": max_active_pages(),
+            "max_active_pages": self.effective_max_active_pages(),
             "issues": [{"severity": i.severity, "path": i.path, "message": i.message} for i in issues],
         }
 
