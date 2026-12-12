@@ -41,6 +41,7 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.collaboration.BrainOutgoingEmail;
+import prerna.collaboration.CollaborationSignalUtils;
 import prerna.collaboration.email.MailProvider;
 import prerna.collaboration.email.MailProviders;
 import prerna.io.connector.mail.ComposedMail;
@@ -136,7 +137,31 @@ class WorkEmailTrackingUnitTests {
 		}
 	}
 
+	@Test
+	void learnsOnlyAfterProviderAcceptsTheSend() throws Exception {
+		MailProvider mail = mock(MailProvider.class);
+		when(insight.getRoomId()).thenReturn("room");
+		try (MockedStatic<MailProviders> providers = mockStatic(MailProviders.class);
+				MockedStatic<BrainOutgoingEmail> tracking = mockStatic(BrainOutgoingEmail.class);
+				MockedStatic<CollaborationSignalUtils> signals = mockStatic(CollaborationSignalUtils.class)) {
+			providers.when(() -> MailProviders.forUser(user, null)).thenReturn(mail);
+			signals.when(() -> CollaborationSignalUtils.hasDraft(user, "room", null)).thenReturn(true);
+			when(mail.sendDraft("draft-1")).thenThrow(new IllegalStateException("Failed")).thenReturn(Map.of());
+			WorkSendEmailReactor reactor = sendReactor("Edited body");
+			assertThrows(SemossPixelException.class, reactor::execute);
+			signals.verify(() -> CollaborationSignalUtils.recordDraftSentDelta(any(), any(), any(), any(), any(),
+					any(), any()), never());
+			reactor.execute();
+			signals.verify(() -> CollaborationSignalUtils.recordDraftSentDelta(user, "room", null, null, null,
+					null, "Edited body"));
+		}
+	}
+
 	private WorkSendEmailReactor sendReactor() {
+		return sendReactor(null);
+	}
+
+	private WorkSendEmailReactor sendReactor(String message) {
 		WorkSendEmailReactor reactor = new WorkSendEmailReactor() {
 			@Override
 			protected User getUser() {
@@ -146,6 +171,9 @@ class WorkEmailTrackingUnitTests {
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("send");
 		store.makeGenRowStruct("draftId").addLiteral("draft-1");
+		if (message != null) {
+			store.makeGenRowStruct("message").addLiteral(message);
+		}
 		reactor.setNounStore(store);
 		return reactor;
 	}

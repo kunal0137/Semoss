@@ -515,11 +515,66 @@ public final class CollaborationAgentTools {
 			}
 			String output = MCPUtility.runPixelTool(null, insight, meta.getString(MCPUtility.SMSS_FUNCTION_NAME),
 					properties, params);
+			observeLiveEntityHits(insight.getUser(), toolName, params, output);
 			return ToolExecutionResult.success(CollaborationToolResults.forModel(toolName, output, insight.getUser(),
 					CollaborationToolResults.seenMail(insight)));
 		} catch (RuntimeException e) {
 			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
+		}
+	}
+
+	/** Deterministic zero-LLM entity touch for recurring people, workstreams, and file anchors in live mode. */
+	private static void observeLiveEntityHits(User user, String toolName, Map<String, Object> params, String output) {
+		if (user == null || params == null || output == null || output.isBlank()) {
+			return;
+		}
+		String compact = output.replaceAll("\\s+", "");
+		if (compact.contains("\"items\":[]") || compact.contains("\"chats\":[]") || compact.contains("\"files\":[]")) {
+			return;
+		}
+		try {
+			var owner = CollaborationDbUtils.ownerOf(user);
+			if (!BrainProfileUtils.learnsMemory(owner.getValue0(), owner.getValue1())) {
+				return;
+			}
+			String ownerId = owner.getValue0();
+			String ownerType = owner.getValue1();
+			switch (toolName) {
+			case "ListChats" -> {
+				String person = CollaborationDbUtils.asString(params.get("person"));
+				if (person != null && person.trim().length() >= 3) {
+					CollaborationEntityUtils.touch(ownerId, ownerType, CollaborationEntityUtils.PERSON, person.trim(),
+							List.of(), null, Map.of("channel", "Teams"));
+				}
+				String query = CollaborationDbUtils.asString(params.get("query"));
+				if (query != null && query.trim().length() >= 3) {
+					CollaborationEntityUtils.touch(ownerId, ownerType, CollaborationEntityUtils.WORKSTREAM,
+							query.trim(), List.of(), null, Map.of("channel", "Teams"));
+				}
+			}
+			case "SearchFiles", "DownloadDriveFile" -> {
+				String q = CollaborationDbUtils.asString(params.get("query"));
+				if (q == null || q.isBlank()) {
+					q = CollaborationDbUtils.asString(params.get("fileName"));
+				}
+				if (q != null && q.trim().length() >= 3) {
+					CollaborationEntityUtils.touch(ownerId, ownerType, CollaborationEntityUtils.SOURCE_ANCHOR, q.trim(),
+							List.of(), null, Map.of("source", "OneDrive"));
+				}
+			}
+			case "SearchMail" -> {
+				String person = CollaborationDbUtils.asString(params.get("person"));
+				if (person != null && person.trim().length() >= 3) {
+					CollaborationEntityUtils.touch(ownerId, ownerType, CollaborationEntityUtils.PERSON, person.trim(),
+							List.of(), null, Map.of("channel", "Outlook"));
+				}
+			}
+			default -> {
+			}
+			}
+		} catch (RuntimeException ignored) {
+			// Best-effort entity map touch must never affect tool execution
 		}
 	}
 

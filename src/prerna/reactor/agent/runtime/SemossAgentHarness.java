@@ -47,6 +47,8 @@ import prerna.collaboration.BrainMemoryRecall;
 import prerna.collaboration.BrainProfileUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.collaboration.CollaborationAgentTools;
+import prerna.collaboration.CollaborationEntityUtils;
+import prerna.collaboration.CollaborationPlaybookUtils;
 import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
@@ -405,8 +407,23 @@ public class SemossAgentHarness implements IAgentHarness {
 			if (ownerBlock != null) {
 				composed.append("\n\n").append(ownerBlock);
 			}
+			// Match working entities against the owner's latest message for live-mode scoping
+			Set<String> matchedEntityIds = CollaborationEntityUtils.matchText(ctx.getInsight().getUser(),
+					ctx.getUserText());
+			// Tier-2 Assistant Playbook (bounded behavioral dynamics)
+			String playbookBlock = CollaborationPlaybookUtils.promptBlock(ctx.getInsight().getUser(), room,
+					matchedEntityIds);
+			if (playbookBlock != null) {
+				composed.append("\n\n").append(playbookBlock);
+			}
+			// Tier-0 Working Entity Map (bounded live-mode people, workstreams, and source anchors)
+			String entityBlock = CollaborationEntityUtils.promptBlock(ctx.getInsight().getUser(), room,
+					matchedEntityIds);
+			if (entityBlock != null) {
+				composed.append("\n\n").append(entityBlock);
+			}
 			// The owner's memories; null when their memory is off
-			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
+			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room, matchedEntityIds);
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
 			}

@@ -32,9 +32,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import prerna.collaboration.BrainOutgoingEmail;
+import prerna.collaboration.CollaborationSignalUtils;
 import prerna.collaboration.email.MailProvider;
 import prerna.collaboration.email.MailProviders;
 import prerna.collaboration.email.OutgoingEmail;
+import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -87,15 +90,68 @@ public class WorkSendEmailReactor extends AbstractCollaborationReactor {
 			}
 			Map<String, Object> out = new LinkedHashMap<>();
 			BrainOutgoingEmail.trackDraft(this.insight, draftId);
+			Runnable recordDelta = captureDraftEditDelta(draftId, openEmailId, trimmed(TO), trimmed(CC), trimmed(SUBJECT), message);
 			out.put("sent", true);
 			out.put(FROM, mail.account());
 			out.putAll(mail.sendDraft(draftId));
+			recordDelta.run();
 			return mapResult(out);
 		} catch (SemossPixelException | IllegalArgumentException e) {
 			throw e;
 		} catch (Exception e) {
 			throw new SemossPixelException("The email could not be sent: " + e.getMessage());
 		}
+	}
+
+	private Runnable captureDraftEditDelta(String draftId, String openEmailId, String to, String cc, String subject,
+			String message) {
+		try {
+			String roomId = this.insight == null ? null : this.insight.getRoomId();
+			if (!CollaborationSignalUtils.hasDraft(getUser(), roomId, openEmailId)) {
+				return () -> {};
+			}
+			String finalTo = to;
+			String finalCc = cc;
+			String finalSubject = subject;
+			String finalBody = message;
+			if ((finalBody == null || finalBody.isBlank()) && draftId != null) {
+				Map<String, Object> saved = new MicrosoftOutlookMailHelper()
+						.getMessage(MicrosoftLoginUtils.getValidAccessToken(getUser()), null, draftId);
+				if (saved != null) {
+					if (saved.get("subject") instanceof String s) {
+						finalSubject = s;
+					}
+					if (saved.get("body") instanceof Map<?, ?> b && b.get("content") instanceof String content) {
+						finalBody = content.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+					} else if (saved.get("bodyPreview") instanceof String preview) {
+						finalBody = preview;
+					}
+					finalTo = joinAddresses(saved.get("toRecipients"));
+					finalCc = joinAddresses(saved.get("ccRecipients"));
+				}
+			}
+			var owner = getUser();
+			String sentTo = finalTo, sentCc = finalCc, sentSubject = finalSubject, sentBody = finalBody;
+			return () -> CollaborationSignalUtils.recordDraftSentDelta(owner, roomId, openEmailId, sentTo, sentCc,
+					sentSubject, sentBody);
+		} catch (Exception ignored) {
+			// Telemetry must never interrupt sending an email
+			return () -> {};
+		}
+	}
+
+	private String joinAddresses(Object listObj) {
+		if (!(listObj instanceof java.util.List<?> list)) {
+			return null;
+		}
+		java.util.List<String> out = new java.util.ArrayList<>();
+		for (Object item : list) {
+			if (item instanceof Map<?, ?> m && m.get("emailAddress") instanceof Map<?, ?> ea
+					&& ea.get("address") instanceof String addr && !addr.isBlank()) {
+				out.add(addr.trim());
+			}
+		}
+		return out.isEmpty() ? null : String.join(", ", out);
 	}
 
 	private String trimmed(String key) {
