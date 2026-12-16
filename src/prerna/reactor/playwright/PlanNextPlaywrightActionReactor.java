@@ -388,11 +388,23 @@ public class PlanNextPlaywrightActionReactor extends AbstractReactor {
 
 			List<Map<String, Object>> history = parseHistory(this.keyValue.get(KEY_HISTORY));
 			RemoteBrowserSession session = ownedSession(sessionId);
-			Page page = session.getActivePage();
-			String pageUrl = page.url();
-			String pageTitle = page.title();
-			Map<String, Object> pageState = pageState(page);
-			List<Map<String, Object>> availableActions = availableActions(page, pageState);
+			String pageUrl;
+			String pageTitle;
+			Map<String, Object> pageState;
+			List<Map<String, Object>> availableActions;
+			session.getPlaywrightSession().getOperationLock().lock();
+			try {
+				Page page = session.getActivePage();
+				if (page == null || page.isClosed()) {
+					throw new IllegalArgumentException("No active browser page");
+				}
+				pageUrl = page.url();
+				pageTitle = page.title();
+				pageState = pageState(page);
+				availableActions = availableActions(page, pageState);
+			} finally {
+				session.getPlaywrightSession().getOperationLock().unlock();
+			}
 			String roomContext = GeneratePlaywrightFieldActionsReactor.buildRoomContext(room, messageLimit);
 			String prompt = buildPrompt(goal, roomContext, pageUrl, pageTitle, pageState, availableActions, history,
 					iteration, maxIterations);

@@ -48,7 +48,7 @@ public class RemoteBrowserInputEventValidator {
 	private static final Set<String> ALLOWED_EVENT_TYPES = new HashSet<>(Arrays.asList("mouse-click", "mouse-move",
 			"mouse-down", "mouse-up", "wheel", "type-text", "key", "navigate", "close-session", "navigate-back",
 			"navigate-forward", "reload", "recording", "recording-control", "selected-text-context", "switch-tab",
-			"switch-replay-tab", "prepare-replay", "new-tab", "close-tab", "fill-element"));
+			"switch-replay-tab", "prepare-replay", "new-tab", "close-tab", "fill-element", "takeover", "handback"));
 	private static final int MAX_WAIT_AFTER_MS = 60_000;
 
 	private static final Set<String> ALLOWED_BUTTONS = new HashSet<>(Arrays.asList("left", "right", "middle"));

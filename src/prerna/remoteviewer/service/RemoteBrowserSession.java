@@ -48,6 +48,7 @@ import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightSession;
 import prerna.reactor.playwright.PlaywrightStep;
 import prerna.reactor.playwright.StepsEnvelope;
+import prerna.remoteviewer.model.RemoteBrowserControlOwner;
 import prerna.remoteviewer.model.RemoteBrowserInputEvent;
 import prerna.remoteviewer.model.RemoteBrowserRecordedStep;
 
@@ -130,6 +131,15 @@ public class RemoteBrowserSession {
 
 	/** Last CSS cursor sent to the remote viewer. */
 	private String browserCursor = "default";
+
+	/** Live control ownership state for agent <-> human takeover & handback. */
+	private volatile RemoteBrowserControlOwner controlOwner = RemoteBrowserControlOwner.IDLE;
+	private volatile String takeoverReason = "";
+	private volatile String activeAgentGoal = "";
+	private volatile String lastAgentStepSummary = "";
+	private final AtomicBoolean agentPauseRequested = new AtomicBoolean(false);
+	private final AtomicBoolean frameDirty = new AtomicBoolean(false);
+	private volatile Map<String, Object> lastFastSnapshot;
 
 	/**
 	 * Wraps a user's Playwright session for the remote viewer.
@@ -422,6 +432,84 @@ public class RemoteBrowserSession {
 		}
 		browserCursor = resolved;
 		return true;
+	}
+
+	public RemoteBrowserControlOwner getControlOwner() {
+		return controlOwner;
+	}
+
+	public String getTakeoverReason() {
+		return takeoverReason;
+	}
+
+	public String getActiveAgentGoal() {
+		return activeAgentGoal;
+	}
+
+	public String getLastAgentStepSummary() {
+		return lastAgentStepSummary;
+	}
+
+	public boolean isAgentPauseRequested() {
+		return agentPauseRequested.get();
+	}
+
+	public synchronized void beginAgentControl(String goal) {
+		this.controlOwner = RemoteBrowserControlOwner.AGENT;
+		this.activeAgentGoal = goal == null ? "" : goal;
+		this.takeoverReason = "";
+		this.lastAgentStepSummary = "";
+		this.agentPauseRequested.set(false);
+	}
+
+	public synchronized void requestHumanTakeover(String reason) {
+		this.agentPauseRequested.set(true);
+		this.controlOwner = RemoteBrowserControlOwner.HUMAN;
+		this.takeoverReason = reason == null ? "" : reason;
+	}
+
+	public synchronized void handbackToAgent() {
+		this.agentPauseRequested.set(false);
+		this.controlOwner = RemoteBrowserControlOwner.IDLE;
+		this.takeoverReason = "";
+	}
+
+	public synchronized void finishAgentControl() {
+		if (this.controlOwner == RemoteBrowserControlOwner.AGENT) {
+			this.controlOwner = RemoteBrowserControlOwner.IDLE;
+		}
+		this.activeAgentGoal = "";
+	}
+
+	public void setLastAgentStepSummary(String summary) {
+		this.lastAgentStepSummary = summary == null ? "" : summary;
+	}
+
+	public void markFrameDirty() {
+		this.frameDirty.set(true);
+	}
+
+	public boolean consumeFrameDirty() {
+		return this.frameDirty.getAndSet(false);
+	}
+
+	public Map<String, Object> getLastFastSnapshot() {
+		return lastFastSnapshot;
+	}
+
+	public void setLastFastSnapshot(Map<String, Object> snapshot) {
+		this.lastFastSnapshot = snapshot;
+	}
+
+	public Map<String, Object> getControlStateMap() {
+		Map<String, Object> state = new java.util.LinkedHashMap<>();
+		state.put("sessionId", sessionId);
+		state.put("activeTabId", activeTabId);
+		state.put("owner", controlOwner.name());
+		state.put("reason", takeoverReason);
+		state.put("goal", activeAgentGoal);
+		state.put("lastStepSummary", lastAgentStepSummary);
+		return state;
 	}
 
 	/** Resolves a live browser tab to its stable ID in the current recording. */
