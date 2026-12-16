@@ -132,6 +132,7 @@ public final class MCPUtility {
 	public static final String UI_LOADING_MESSAGE = "loadingMessage";
 	public static final String UI_DISPLAY_LOCATION = "displayLocation";
 	public static final String UI_AUTO_OPEN = "autoOpen";
+	public static final String UI_LIVE_DURING_AUTO = "liveDuringAuto";
 	/**
 	 * Starts a {@link #UI_RESOURCE_URI} naming one of the client's own components
 	 * as the tool's view, such as {@code component://mail/list?provider=google},
@@ -1374,6 +1375,10 @@ public final class MCPUtility {
 		Object autoOpen = from.get(UI_AUTO_OPEN);
 		if (autoOpen instanceof Boolean || autoOpen instanceof String) {
 			to.put(UI_AUTO_OPEN, Boolean.parseBoolean(String.valueOf(autoOpen)));
+		}
+		Object liveDuringAuto = from.get(UI_LIVE_DURING_AUTO);
+		if (liveDuringAuto instanceof Boolean || liveDuringAuto instanceof String) {
+			to.put(UI_LIVE_DURING_AUTO, Boolean.parseBoolean(String.valueOf(liveDuringAuto)));
 		}
 	}
 

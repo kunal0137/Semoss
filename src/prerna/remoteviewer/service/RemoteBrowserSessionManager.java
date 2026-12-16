@@ -56,6 +56,7 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightBrowserProvider;
 import prerna.reactor.playwright.PlaywrightSession;
+import prerna.remoteviewer.model.RemoteBrowserControlOwner;
 import prerna.remoteviewer.model.RemoteBrowserInputEvent;
 import prerna.remoteviewer.security.RemoteBrowserUrlSafetyValidator;
 import prerna.util.ValueUtils;
@@ -515,42 +516,55 @@ public class RemoteBrowserSessionManager {
 				// Send frame and navigated notification only when a viewer is connected
 				RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
 				if (sender != null && session.isWsConnected()) {
-					session.getPlaywrightSession().getOperationLock().lock();
+					boolean agentActive = session.getControlOwner() == RemoteBrowserControlOwner.AGENT;
+					boolean locked = false;
 					try {
-						page = session.getActivePage();
-						if (page == null || page.isClosed()) {
-							break;
-						}
-						String currentUrl = page.url();
-						String activeTabId = session.getActiveTabId();
-						if (!currentUrl.equals(lastUrl) || !activeTabId.equals(lastTabId)) {
-							lastUrl = currentUrl;
-							lastTabId = activeTabId;
-							sender.send(LOOP_GSON
-									.toJson(Map.of("type", "navigated", "url", currentUrl, "tabId", activeTabId)));
-							sendTabState(session);
-						}
-
-						// Send screenshot frame
+						locked = agentActive
+								? session.getPlaywrightSession().getOperationLock().tryLock(15, TimeUnit.MILLISECONDS)
+								: session.getPlaywrightSession().getOperationLock().tryLock(50, TimeUnit.MILLISECONDS);
+					} catch (InterruptedException ie) {
+						Thread.currentThread().interrupt();
+						break;
+					}
+					if (locked) {
 						try {
-							byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false)
-									.setType(ScreenshotType.JPEG).setQuality(75).setTimeout(FRAME_CAPTURE_TIMEOUT_MS));
-							String b64 = Base64.getEncoder().encodeToString(buf);
-							Map<String, Object> metadata = new LinkedHashMap<>();
-							metadata.put("width", session.getViewportWidth());
-							metadata.put("height", session.getViewportHeight());
-							metadata.put("pageScaleFactor", 1);
-							Object rawScrollMetrics = page.evaluate(JS_PAGE_SCROLL_METRICS);
-							if (rawScrollMetrics instanceof Map<?, ?> scrollMetrics) {
-								metadata.put("scrollTop", scrollMetrics.get("scrollTop"));
-								metadata.put("scrollHeight", scrollMetrics.get("scrollHeight"));
-								metadata.put("viewportHeight", scrollMetrics.get("viewportHeight"));
+							session.consumeFrameDirty();
+							page = session.getActivePage();
+							if (page == null || page.isClosed()) {
+								break;
 							}
-							sender.send(LOOP_GSON.toJson(Map.of("type", "frame", "data", b64, "metadata", metadata)));
-						} catch (Exception ignored) {
+							String currentUrl = page.url();
+							String activeTabId = session.getActiveTabId();
+							if (!currentUrl.equals(lastUrl) || !activeTabId.equals(lastTabId)) {
+								lastUrl = currentUrl;
+								lastTabId = activeTabId;
+								sender.send(LOOP_GSON
+										.toJson(Map.of("type", "navigated", "url", currentUrl, "tabId", activeTabId)));
+								sendTabState(session);
+							}
+
+							// Send screenshot frame
+							try {
+								byte[] buf = page.screenshot(new Page.ScreenshotOptions().setFullPage(false)
+										.setType(ScreenshotType.JPEG).setQuality(75)
+										.setTimeout(FRAME_CAPTURE_TIMEOUT_MS));
+								String b64 = Base64.getEncoder().encodeToString(buf);
+								Map<String, Object> metadata = new LinkedHashMap<>();
+								metadata.put("width", session.getViewportWidth());
+								metadata.put("height", session.getViewportHeight());
+								metadata.put("pageScaleFactor", 1);
+								Object rawScrollMetrics = page.evaluate(JS_PAGE_SCROLL_METRICS);
+								if (rawScrollMetrics instanceof Map<?, ?> scrollMetrics) {
+									metadata.put("scrollTop", scrollMetrics.get("scrollTop"));
+									metadata.put("scrollHeight", scrollMetrics.get("scrollHeight"));
+									metadata.put("viewportHeight", scrollMetrics.get("viewportHeight"));
+								}
+								sender.send(LOOP_GSON.toJson(Map.of("type", "frame", "data", b64, "metadata", metadata)));
+							} catch (Exception ignored) {
+							}
+						} finally {
+							session.getPlaywrightSession().getOperationLock().unlock();
 						}
-					} finally {
-						session.getPlaywrightSession().getOperationLock().unlock();
 					}
 				}
 			} catch (Exception e) {
@@ -593,11 +607,103 @@ public class RemoteBrowserSessionManager {
 	 * Returns the session, or empty if not found or already closed.
 	 */
 	public Optional<RemoteBrowserSession> getSession(String sessionId) {
+		if (sessionId == null || sessionId.isBlank()) {
+			return Optional.empty();
+		}
 		RemoteBrowserSession s = sessions.get(sessionId);
 		if (s == null || s.isClosed()) {
 			return Optional.empty();
 		}
 		return Optional.of(s);
+	}
+
+	/**
+	 * Returns the user's currently active remote browser session without creating
+	 * or disturbing its live WebSocket transport.
+	 */
+	public Optional<RemoteBrowserSession> getActiveUserSession(User user) {
+		if (user == null || user.getPrimaryLoginToken() == null
+				|| user.getPrimaryLoginToken().getProvider() == null) {
+			return Optional.empty();
+		}
+		AccessToken login = user.getPrimaryLoginToken();
+		Pair<String, String> owner = Pair.with(login.getId(), login.getProvider().getLabel());
+		String sessionId = userRemoteSessionIds.get(owner);
+		if (sessionId == null) {
+			return Optional.empty();
+		}
+		Optional<RemoteBrowserSession> opt = getSession(sessionId);
+		if (opt.isPresent() && opt.get().isOwnedBy(user)) {
+			return opt;
+		}
+		return Optional.empty();
+	}
+
+	/**
+	 * Returns the user's live remote browser session if one is already open
+	 * (optionally navigating it to {@code url} without tearing down an attached
+	 * WebSocket viewer), or creates a new canonical session.
+	 */
+	public RemoteBrowserSession getOrCreateUserSession(User user, String url, int width, int height) {
+		String requestedUrl = url == null ? "" : url.trim();
+		if (!requestedUrl.isBlank()) {
+			RemoteBrowserUrlSafetyValidator.validate(requestedUrl);
+		}
+		Optional<RemoteBrowserSession> existingOpt = getActiveUserSession(user);
+		if (existingOpt.isPresent()) {
+			RemoteBrowserSession existing = existingOpt.get();
+			existing.touchActivity();
+			if (!requestedUrl.isBlank()) {
+				existing.getPlaywrightSession().getOperationLock().lock();
+				try {
+					Page page = existing.getActivePage();
+					if (page != null && !page.isClosed()) {
+						page.navigate(requestedUrl, new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED));
+						existing.markFrameDirty();
+					}
+				} finally {
+					existing.getPlaywrightSession().getOperationLock().unlock();
+				}
+			}
+			return existing;
+		}
+		return createSession(user, requestedUrl, width, height);
+	}
+
+	/** Pushes the current control ownership state to any attached viewer. */
+	public void sendControlState(RemoteBrowserSession session) {
+		if (session == null) {
+			return;
+		}
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+		Map<String, Object> payload = new LinkedHashMap<>(session.getControlStateMap());
+		payload.put("type", "control-state");
+		try {
+			sender.send(LOOP_GSON.toJson(payload));
+		} catch (RuntimeException e) {
+			classLogger.debug("Failed to push control-state for session {}: {}", session.getSessionId(), e.getMessage());
+		}
+	}
+
+	/** Pushes a live agent step update (with optional target rect) to any attached viewer. */
+	public void sendAgentStep(RemoteBrowserSession session, Map<String, Object> step) {
+		if (session == null || step == null) {
+			return;
+		}
+		RemoteBrowserFrameSender sender = session.getRemoteBrowserFrameSender();
+		if (sender == null || !session.isWsConnected()) {
+			return;
+		}
+		Map<String, Object> payload = new LinkedHashMap<>(step);
+		payload.put("type", "agent-step");
+		try {
+			sender.send(LOOP_GSON.toJson(payload));
+		} catch (RuntimeException e) {
+			classLogger.debug("Failed to push agent-step for session {}: {}", session.getSessionId(), e.getMessage());
+		}
 	}
 
 	/**

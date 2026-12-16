@@ -1123,6 +1123,7 @@ public class Constants {
 
 	// system (platform) mcp names
 	public static final String MCP_APP_FILESYSTEM = "app-filesystem";
+	public static final String MCP_BROWSER_AGENT = "browser-agent";
 	public static final String MCP_BROWSER_AUTOMATION = "browser-automation";
 	public static final String MCP_DATABASE_MAKER = "database-maker";
 	public static final String MCP_NODE_BUILDER = "node-builder";

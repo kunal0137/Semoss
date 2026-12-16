@@ -53,7 +53,7 @@ public class GetContextWindowReactor extends AbstractReactor {
 
 		IModelEngine model = Utility.getModel(modelId);
 
-		int contextWindow = model.getContextWindow();
+		int contextWindow = model == null ? 0 : model.getContextWindow();
 
 		return new NounMetadata(contextWindow, PixelDataType.CONST_INT);
 	}
