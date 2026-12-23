@@ -57,6 +57,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.ds.py.PyTranslator;
 import prerna.engine.impl.model.Room;
+import prerna.logging.AppLogContext;
 import prerna.project.api.IProject;
 import prerna.query.parsers.GenExpressionWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -344,25 +345,40 @@ public class Insight implements Serializable {
 			// to flush to FE
 			runner.setInsight(this);
 		} else {
-			for (int i = 0; i < size; i++) {
-				String pixelString = pixelList.get(i);
-				classLogger.info("Pixel >>> {}", Utility.cleanLogString(pixelString));
-				try {
-					runner.runPixel(pixelString, this);
-				} catch (SemossPixelException e) {
-					classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'. Reason: {}",
-							this.insightId, pixelString, e.getMessage(), e);
-					if (!e.isContinueThreadOfExecution()) {
-						break;
+			// every line logged from here on names the app, on this server and any other
+			try (AppLogContext logContext = AppLogContext.open(getAppId(), this.insightId)) {
+				for (int i = 0; i < size; i++) {
+					String pixelString = pixelList.get(i);
+					classLogger.info("Pixel >>> {}", Utility.cleanLogString(pixelString));
+					try {
+						runner.runPixel(pixelString, this);
+					} catch (SemossPixelException e) {
+						classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'. Reason: {}",
+								this.insightId, pixelString, e.getMessage(), e);
+						if (!e.isContinueThreadOfExecution()) {
+							break;
+						}
+					} catch (Exception e) {
+						classLogger.error(
+								"Unexpected error during pixel execution for insight '{}', pixel: '{}'. Error: {}",
+								this.insightId, pixelString, e.getMessage(), e);
 					}
-				} catch (Exception e) {
-					classLogger.error(
-							"Unexpected error during pixel execution for insight '{}', pixel: '{}'. Error: {}",
-							this.insightId, pixelString, e.getMessage(), e);
 				}
 			}
 		}
 		return runner;
+	}
+
+	/**
+	 * The app this thread's pixels run for: the project set as context, or else the
+	 * project the insight is saved in, as {@link #getReactor(String)} looks for
+	 * reactors.
+	 *
+	 * @return the project id, or null when there is neither
+	 */
+	private String getAppId() {
+		String contextProjectId = getContextProjectId();
+		return contextProjectId != null ? contextProjectId : this.projectId;
 	}
 
 	/**
@@ -647,6 +663,7 @@ public class Insight implements Serializable {
 				this.contextProjectId = null;
 				this.contextProjectName = null;
 			}
+			AppLogContext.switchApp(getAppId());
 			return false;
 		}
 
@@ -659,6 +676,7 @@ public class Insight implements Serializable {
 			this.contextProjectId = projectId;
 			this.contextProjectName = resolvedName;
 		}
+		AppLogContext.switchApp(projectId);
 
 		User user = getUser();
 		if (user != null) {

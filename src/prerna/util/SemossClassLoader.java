@@ -102,7 +102,8 @@ public class SemossClassLoader extends ClassLoader {
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile");
+			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
+			"prerna.logging.AppLogContext", "prerna.logging.AppLoggers");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
@@ -134,7 +135,8 @@ public class SemossClassLoader extends ClassLoader {
 	 * {@link prerna.auth.CustomReactorSecurity}.
 	 */
 	private static final Set<String> SYSTEM_DATABASE_CLASSES = Set.of("prerna/logging/AuditLogsJDBCAppender",
-			"prerna/logging/ServerLogsJDBCAppender", "prerna/io/connector/ms/MicrosoftGraphUserLookup");
+			"prerna/logging/ServerLogsJDBCAppender", "prerna/logging/AppLogsAppender",
+			"prerna/io/connector/ms/MicrosoftGraphUserLookup");
 
 	/**
 	 * The package of the security utilities, as an internal name prefix. Project

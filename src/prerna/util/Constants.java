@@ -1012,6 +1012,12 @@ public class Constants {
 	public static final String AUDIT_LOGS_DATABASE_ENABLED = "AUDIT_LOGS_DATABASE_ENABLED";
 	public static final String AUDIT_LOGS_DB = "AuditLogs";
 
+	// App logs, kept in the audit logs database
+	public static final String APP_LOGS_ENABLED = "APP_LOGS_ENABLED";
+	public static final String APP_LOGS_LEVEL = "APP_LOGS_LEVEL";
+	public static final String APP_LOGS_STORE = "APP_LOGS_STORE";
+	public static final String APP_LOGS_RETENTION_DAYS = "APP_LOGS_RETENTION_DAYS";
+
 	// MCP
 	public static final String MCP_ENABLED = "MCP_ENABLED";
 

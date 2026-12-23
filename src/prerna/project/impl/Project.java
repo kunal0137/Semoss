@@ -88,6 +88,7 @@ import prerna.engine.impl.SkillMCP;
 import prerna.engine.impl.SmssUtilities;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
+import prerna.logging.AppLoggers;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -655,6 +656,10 @@ public class Project implements IProject {
 					SmssUtilities.getUniqueName(this.projectName, this.projectId), e);
 		}
 
+		if (this.projectSpecificHash != null) {
+			AppLoggers.register(this.projectSpecificHash.values());
+		}
+
 		this.lastReactorCompilationDate = new SemossDate(Utility.getCurrentZonedDateTimeUTC());
 		classLogger.info("Project '{}' has new last compilation date {}", projectId, this.lastReactorCompilationDate);
 	}
@@ -877,6 +882,7 @@ public class Project implements IProject {
 			File classesDir = new File(classesFolder);
 			if (classesDir.exists() && classesDir.isDirectory()) {
 				this.projectSpecificHash = this.reactorHelper.loadReactors(this.projectAssetFolder);
+				AppLoggers.register(this.projectSpecificHash.values());
 				if (this.projectSpecificHash != null && !this.projectSpecificHash.isEmpty()) {
 					ProjectCustomReactorCompilator.setCompiled(this.projectId);
 					lastReactorCompilationDate = new SemossDate(Utility.getCurrentZonedDateTimeUTC());

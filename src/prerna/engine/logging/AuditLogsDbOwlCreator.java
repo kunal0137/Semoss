@@ -33,6 +33,7 @@ import java.util.Arrays;
 import org.javatuples.Pair;
 
 import prerna.engine.impl.owl.AbstractOwlCreator;
+import prerna.logging.AppLogsAppender;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
@@ -116,6 +117,26 @@ public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 				Pair.with("THREAD_NAME", VARCHAR_255),
 				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("MESSAGE", CLOB_DATATYPE_NAME)));
+
+		// one row per log line of an app, written in the background by AppLogsAppender on
+		// every server: the app (PROJECT_ID), the server that logged it (POD), when (in UTC), its
+		// level, its SOURCE (PYTHON, JAVA, PIXEL or PLATFORM), the text, and the request, insight
+		// and user it was logged for. DETAILS has the whole text of a message too long for MESSAGE
+		// and the stack trace. AppLogsDbUtils reads it for the Logs tab and deletes old rows
+		addTable("APP_LOGS", Arrays.asList(
+				Pair.with("LOG_ID", VARCHAR_255),
+				Pair.with("PROJECT_ID", VARCHAR_255),
+				Pair.with("POD", VARCHAR_255),
+				Pair.with("LOG_TIMESTAMP", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("LOG_LEVEL", "VARCHAR(50)"),
+				Pair.with("SOURCE", "VARCHAR(50)"),
+				Pair.with("LOGGER_NAME", VARCHAR_255),
+				Pair.with("MESSAGE", "VARCHAR(" + AppLogsAppender.MESSAGE_LENGTH + ")"),
+				Pair.with("DETAILS", CLOB_DATATYPE_NAME),
+				Pair.with("REQUEST_ID", VARCHAR_255),
+				Pair.with("INSIGHT_ID", VARCHAR_255),
+				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255)));
 		// @formatter:on
 	}
 }

@@ -53,6 +53,7 @@ import com.google.gson.JsonParser;
 
 import jakarta.ws.rs.core.StreamingOutput;
 import prerna.auth.User;
+import prerna.logging.AppLogContext;
 import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -100,10 +101,8 @@ public class NativePySocketClient extends SocketClient implements Runnable, Clos
 	}
 
 	public NativePySocketClient(Map<String, String> startMdc) {
-		if (startMdc == null) {
-			startMdc = new HashMap<>();
-		}
-		this.startMdc = startMdc;
+		// the process serves every app of its user, not only the one that started it
+		this.startMdc = AppLogContext.withoutApp(startMdc);
 	}
 
 	/**
@@ -256,7 +255,12 @@ public class NativePySocketClient extends SocketClient implements Runnable, Clos
 								// What the script prints while it runs goes to the waiting request's job
 								String logMessage = (String) ps.payload[0];
 								if (lock != null) {
-									exposeLog(logMessage, lock.jobId);
+									// logged in the context of the request that printed it, so the line
+									// names that request's app and user
+									Map<String, String> requestMDC = lock.mdc == null ? Map.of() : lock.mdc;
+									try (var ctx = org.apache.logging.log4j.CloseableThreadContext.putAll(requestMDC)) {
+										exposeLog(logMessage, lock.jobId);
+									}
 								}
 							}
 							// explicit log output goes to py logger
