@@ -103,7 +103,7 @@ public class SemossClassLoader extends ClassLoader {
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
 			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
-			"prerna.logging.AppLogContext", "prerna.logging.AppLoggers");
+			"prerna.logging.AppLogContext", "prerna.logging.AppLoggers", "prerna.logging.AppUsage");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
@@ -136,6 +136,7 @@ public class SemossClassLoader extends ClassLoader {
 	 */
 	private static final Set<String> SYSTEM_DATABASE_CLASSES = Set.of("prerna/logging/AuditLogsJDBCAppender",
 			"prerna/logging/ServerLogsJDBCAppender", "prerna/logging/AppLogsAppender",
+			"prerna/logging/AppUsageAppender",
 			"prerna/io/connector/ms/MicrosoftGraphUserLookup");
 
 	/**

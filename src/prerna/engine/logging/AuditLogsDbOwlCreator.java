@@ -29,11 +29,14 @@ package prerna.engine.logging;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.logging.AppLogsAppender;
+import prerna.logging.AppUsage;
+import prerna.logging.AppUsageAppender;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
@@ -135,6 +138,31 @@ public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 				Pair.with("DETAILS", CLOB_DATATYPE_NAME),
 				Pair.with("REQUEST_ID", VARCHAR_255),
 				Pair.with("INSIGHT_ID", VARCHAR_255),
+				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255)));
+
+		// one row per app, server and minute the app was called in, written by AppUsageAppender:
+		// how many calls and errors there were, how long the calls took together, and how many
+		// took up to each time. Every column can be added up over servers and minutes
+		List<Pair<String, String>> metrics = new ArrayList<>(List.of(
+				Pair.with("LOG_ID", VARCHAR_255),
+				Pair.with("PROJECT_ID", VARCHAR_255),
+				Pair.with("POD", VARCHAR_255),
+				Pair.with("METRIC_MINUTE", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("CALLS", INTEGER_DATATYPE_NAME),
+				Pair.with("ERRORS", INTEGER_DATATYPE_NAME),
+				Pair.with("DURATION_MS", INTEGER_DATATYPE_NAME)));
+		for (int range = 0; range <= AppUsage.RANGES_MS.length; range++) {
+			metrics.add(Pair.with(AppUsageAppender.rangeColumn(range), INTEGER_DATATYPE_NAME));
+		}
+		addTable("APP_METRICS", metrics);
+
+		// one row per person, app, day and server that served them, written by AppUsageAppender.
+		// A person can be on several servers, so people are counted by USER_ID and USER_TYPE
+		addTable("APP_USERS", Arrays.asList(
+				Pair.with("LOG_ID", VARCHAR_255),
+				Pair.with("PROJECT_ID", VARCHAR_255),
+				Pair.with("USAGE_DAY", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("USER_ID", VARCHAR_255),
 				Pair.with("USER_TYPE", VARCHAR_255)));
 		// @formatter:on

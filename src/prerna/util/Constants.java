@@ -1017,6 +1017,8 @@ public class Constants {
 	public static final String APP_LOGS_LEVEL = "APP_LOGS_LEVEL";
 	public static final String APP_LOGS_STORE = "APP_LOGS_STORE";
 	public static final String APP_LOGS_RETENTION_DAYS = "APP_LOGS_RETENTION_DAYS";
+	public static final String APP_USAGE_ENABLED = "APP_USAGE_ENABLED";
+	public static final String APP_USAGE_RETENTION_DAYS = "APP_USAGE_RETENTION_DAYS";
 
 	// MCP
 	public static final String MCP_ENABLED = "MCP_ENABLED";

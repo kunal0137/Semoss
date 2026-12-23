@@ -41,6 +41,9 @@
         </AuditLogsJDBCAppender>
         <!-- The log lines of apps, one table for every server. It keeps only the lines that name an app -->
         <AppLogsAppender name="AppLogsAppender" batchSize="500" flushIntervalMs="1000" maxQueuedRows="20000" maxQueuedMb="32" maxLinesPerMinute="6000" ignoreExceptions="false"/>
+        <!-- What each app was called, counted here and stored once a minute. No logger uses these two -->
+        <AppUsageAppender name="AppMetricsAppender" table="APP_METRICS"/>
+        <AppUsageAppender name="AppUsersAppender" table="APP_USERS"/>
 	</Appenders>
 	<Loggers>
 		<AsyncLogger name="EngineLogger" level="INFO" additivity="false" includeLocation="false">

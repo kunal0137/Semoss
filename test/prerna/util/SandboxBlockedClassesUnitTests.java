@@ -191,7 +191,7 @@ class SandboxBlockedClassesUnitTests {
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
 			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile",
-			"prerna.logging.AppLogContext", "prerna.logging.AppLoggers" })
+			"prerna.logging.AppLogContext", "prerna.logging.AppLoggers", "prerna.logging.AppUsage" })
 	void platformStateAndInternalHelpersAreBlocked(String name) {
 		assertTrue(SemossClassLoader.isReflectionApiBlocked(name));
 	}

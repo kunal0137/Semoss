@@ -1,4 +1,4 @@
-# App logs
+# App logs and usage
 
 What an app prints and logs is kept in one table, `APP_LOGS`, in the audit logs database. Every server writes to that table, so an app that runs on five pods has one log. The app's Logs tab and the `GetAppLogs` reactor read it.
 
@@ -47,6 +47,18 @@ The busiest time assumes an 8 hour day and a peak five times its average. With `
 
 An app's owners read every line. Its editors read the lines of their own requests. Nobody else reads any, since a line can hold what another person typed.
 
+## Usage
+
+Each server counts the calls to each app in memory: how many, how many failed and how long they took ([AppUsage](../../src/prerna/logging/AppUsage.java)). Once a minute, and when it stops, it writes one row for each app that was called to `APP_METRICS` and starts again at zero ([AppUsageAppender](../../src/prerna/logging/AppUsageAppender.java)). `GetAppUsage` adds up the rows of every server.
+
+- **Calls:** a pixel sent to an app. What the app itself runs within the call is part of it and is not counted again.
+- **Times:** counted in ranges, such as calls that took up to 300 ms. Ranges of five servers add up to the right answer, and averages or percentiles of five servers do not.
+- **People:** one row for each person, app and day in `APP_USERS`. A person can be on two servers, so people are counted by login and never added up.
+
+A server writes no row for an app that nobody called. After two days, the rows of an hour are added up to one row for each app, without the server, so the table stays small.
+
+A server that is killed loses the counts since the last full minute. CPU and memory are the pod's and not an app's, since one pod and one Python process run many apps. Read them in the cluster's own monitoring.
+
 ## Settings
 
 | Setting | What it does | When not set |
@@ -55,8 +67,10 @@ An app's owners read every line. Its editors read the lines of their own request
 | `APP_LOGS_LEVEL` | The lowest level kept: `INFO`, `WARN` or `ERROR` | `INFO` |
 | `APP_LOGS_STORE` | `DATABASE` or `LOG_SYSTEM` | `DATABASE` |
 | `APP_LOGS_RETENTION_DAYS` | How many days a line is kept | 14 |
+| `APP_USAGE_ENABLED` | Counts the calls to apps. Needs `AUDIT_LOGS_DATABASE_ENABLED` | off |
+| `APP_USAGE_RETENTION_DAYS` | How many days usage is kept | 30 |
 
-The queue and the limit per app are attributes of `AppLogsAppender` in `log4j2.xml`. A server whose SEMOSS home has its own `log4j2.xml` needs the appender and the `py.native` logger added there.
+The queue and the limit per app are attributes of `AppLogsAppender` in `log4j2.xml`. A server whose SEMOSS home has its own `log4j2.xml` needs the new appenders and the `py.native` logger added there.
 
 `POD` is the `POD_NAME` environment variable, or else `HOSTNAME`, which Kubernetes sets to the pod's name.
 
