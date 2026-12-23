@@ -69,6 +69,8 @@ A server that is killed loses the counts since the last full minute. CPU and mem
 | `APP_LOGS_RETENTION_DAYS` | How many days a line is kept | 14 |
 | `APP_USAGE_ENABLED` | Counts the calls to apps. Needs `AUDIT_LOGS_DATABASE_ENABLED` | off |
 | `APP_USAGE_RETENTION_DAYS` | How many days usage is kept | 30 |
+| `SERVER_LOGS_RETENTION_DAYS` | How many days the server's own log lines are kept | all are kept |
+| `AUDIT_LOGS_RETENTION_DAYS` | How many days audit records are kept | all are kept |
 
 The queue and the limit per app are attributes of `AppLogsAppender` in `log4j2.xml`. A server whose SEMOSS home has its own `log4j2.xml` needs the new appenders and the `py.native` logger added there.
 

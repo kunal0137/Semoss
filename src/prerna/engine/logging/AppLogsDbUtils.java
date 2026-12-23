@@ -61,6 +61,8 @@ public class AppLogsDbUtils {
 	private static final int DEFAULT_USAGE_RETENTION_DAYS = 30;
 	/** How many days usage is kept by the minute, before it is added up by the hour */
 	private static final int KEEP_MINUTES_DAYS = 2;
+	/** Used when a setting is not a number, so a mistyped one deletes nothing */
+	private static final int KEEP_ALL_DAYS = 36_500;
 	private static final Duration CLEANUP_INTERVAL = Duration.ofHours(6);
 	/** How much time one delete covers, so no delete holds many rows */
 	private static final Duration DELETE_STEP = Duration.ofHours(1);
@@ -223,10 +225,19 @@ public class AppLogsDbUtils {
 						deleteOlderThan("APP_METRICS", "METRIC_MINUTE", usageCutoff);
 						AppUsageDbUtils.rollUpHours(Instant.now().minus(Duration.ofDays(KEEP_MINUTES_DAYS)));
 						deleteOlderThan("APP_USERS", "USAGE_DAY", usageCutoff);
+						// the server's own tables are kept whole unless a setting says how long
+						if (isSet(Constants.SERVER_LOGS_RETENTION_DAYS)) {
+							deleteOlderThan("SERVER_LOGS", "LOG_TIMESTAMP",
+									daysAgo(Constants.SERVER_LOGS_RETENTION_DAYS, KEEP_ALL_DAYS));
+						}
+						if (isSet(Constants.AUDIT_LOGS_RETENTION_DAYS)) {
+							deleteOlderThan("AUDIT_LOGS", "LOG_TIMESTAMP",
+									daysAgo(Constants.AUDIT_LOGS_RETENTION_DAYS, KEEP_ALL_DAYS));
+						}
 					} catch (InterruptedException e) {
 						throw e;
 					} catch (Exception e) {
-						classLogger.error("Could not delete old app logs and usage", e);
+						classLogger.error("Could not delete old log rows", e);
 					}
 					Thread.sleep(CLEANUP_INTERVAL);
 				}
@@ -264,6 +275,10 @@ public class AppLogsDbUtils {
 					"DELETE FROM " + table + " WHERE " + column + " < ?",
 					statement -> statement.setTimestamp(1, before));
 		}
+	}
+
+	private static boolean isSet(String setting) {
+		return ValueUtils.trimToNull(Utility.getDIHelperProperty(setting)) != null;
 	}
 
 	/** The time as many days ago as a setting says, or a default when it is not set */
