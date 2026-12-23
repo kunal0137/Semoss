@@ -62,6 +62,12 @@ public class SemossLogUtils {
 	public static final String ENGINE_TYPE = "engineType";
 	public static final String ENGINE_SUBTYPE = "engineSubtype";
 
+	/**
+	 * The project id of the app a pixel runs for, on every line logged while it
+	 * runs. PROJECT_ID is only on the lines of an engine call. See
+	 * {@link AppLogContext}
+	 */
+	public static final String APP_ID = "appId";
 	public static final String PROJECT_ID = "projectId";
 	public static final String PROJECT_NAME = "projectName";
 	public static final String INSIGHT_ID = "insightId";

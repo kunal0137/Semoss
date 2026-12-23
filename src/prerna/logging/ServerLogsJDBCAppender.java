@@ -76,6 +76,14 @@ public class ServerLogsJDBCAppender extends AbstractBatchingJdbcAppender {
 	}
 
 	@Override
+	public void append(LogEvent event) {
+		// what an app itself logs is kept once, in APP_LOGS
+		if (!AppLogsAppender.isAppsOwnLine(event)) {
+			super.append(event);
+		}
+	}
+
+	@Override
 	protected IRDBMSEngine targetDatabase() {
 		return AuditLogsDbUtils.isInitalized() ? SystemEngineRegistry.getAuditLogsDb() : null;
 	}

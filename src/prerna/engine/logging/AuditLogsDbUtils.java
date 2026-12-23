@@ -77,6 +77,7 @@ public class AuditLogsDbUtils {
 		IRDBMSEngine auditLogsDb = SystemEngineRegistry.getAuditLogsDb();
 		initEngineAsAuditDatabase(auditLogsDb);
 		initialized = true;
+		AppLogsDbUtils.startCleanup();
 	}
 
 	/**
@@ -109,6 +110,10 @@ public class AuditLogsDbUtils {
 					AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
 							List.of(OwlIndex.of("AUDIT_LOGS__LOG_ID_INDEX", "AUDIT_LOGS", "LOG_ID"),
 									OwlIndex.of("SERVER_LOGS__LOG_ID_INDEX", "SERVER_LOGS", "LOG_ID"),
+									OwlIndex.of("APP_LOGS__LOG_ID_INDEX", "APP_LOGS", "LOG_ID"),
+									OwlIndex.of("APP_LOGS__PROJECT_TS_INDEX", "APP_LOGS", "PROJECT_ID",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("APP_LOGS__TS_INDEX", "APP_LOGS", "LOG_TIMESTAMP"),
 									OwlIndex.of("AUDIT_LOGS__REQUEST_ID_INDEX", "AUDIT_LOGS", "REQUEST_ID"),
 									OwlIndex.of("AUDIT_LOGS__PROJECT_TS_INDEX", "AUDIT_LOGS", "PROJECT_ID",
 											"LOG_TIMESTAMP"),

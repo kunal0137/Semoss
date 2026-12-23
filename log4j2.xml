@@ -39,6 +39,8 @@
 				<Pattern>[%-5level] %d{yyyy-MM-dd HH:mm:ss} %c{1.}:%L [user=%X{userId}]%notEmpty{ [scheduledJob=%X{scheduledJobId}]} [session=%X{sessionId}] [ip=%X{clientIP}] [reqId=%X{requestId}] %maskMsg%n</Pattern>
 			</PatternLayout>
         </AuditLogsJDBCAppender>
+        <!-- The log lines of apps, one table for every server. It keeps only the lines that name an app -->
+        <AppLogsAppender name="AppLogsAppender" batchSize="500" flushIntervalMs="1000" maxQueuedRows="20000" maxQueuedMb="32" maxLinesPerMinute="6000" ignoreExceptions="false"/>
 	</Appenders>
 	<Loggers>
 		<AsyncLogger name="EngineLogger" level="INFO" additivity="false" includeLocation="false">
@@ -51,11 +53,20 @@
 		    <AppenderRef ref="Console"/>
 		    <AppenderRef ref="RollingRandomAccessFile"/>
 		    <AppenderRef ref="ServerLogsJDBCAppender"/>
+		    <AppenderRef ref="AppLogsAppender"/>
+		</AsyncLogger>
+		<!-- What Python prints. The server's own logs keep only its errors, as before -->
+		<AsyncLogger name="py.native" level="INFO" additivity="false" includeLocation="false">
+			<AppenderRef ref="AppLogsAppender" />
+			<AppenderRef ref="Console" level="WARN" />
+			<AppenderRef ref="RollingRandomAccessFile" level="WARN" />
+			<AppenderRef ref="ServerLogsJDBCAppender" level="WARN" />
 		</AsyncLogger>
 		<AsyncRoot level="WARN" includeLocation="false">
 			<AppenderRef ref="Console" />
 			<AppenderRef ref="RollingRandomAccessFile" />
 			<AppenderRef ref="ServerLogsJDBCAppender" />
+			<AppenderRef ref="AppLogsAppender" />
 		</AsyncRoot>
 	</Loggers>
 </Configuration>

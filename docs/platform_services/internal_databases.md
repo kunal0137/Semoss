@@ -13,7 +13,7 @@ SEMOSS separates platform metadata into system databases. They can use embedded 
 | Prompt | Reusable prompts, metadata, and prompt access |
 | Model inference | Model records, persistent rooms, agent workspaces, runs, and pending actions |
 | User tracking | User activity records |
-| Audit logs | Configured audit records |
+| Audit logs | Configured audit records, and the [log lines of apps](app_logs.md) |
 | Notifications | Notification state where enabled/configured |
 
 [SystemEngineRegistry](../../src/prerna/util/SystemEngineRegistry.java) provides controlled access to internal engines. Core services should use their existing authorized helpers rather than treat these databases as user-created catalog engines.
