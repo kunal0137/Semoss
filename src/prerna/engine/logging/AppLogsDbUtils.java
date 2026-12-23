@@ -58,6 +58,9 @@ public class AppLogsDbUtils {
 
 	/** How long rows are kept when APP_LOGS_RETENTION_DAYS is not set */
 	private static final int DEFAULT_RETENTION_DAYS = 14;
+	private static final int DEFAULT_USAGE_RETENTION_DAYS = 30;
+	/** How many days usage is kept by the minute, before it is added up by the hour */
+	private static final int KEEP_MINUTES_DAYS = 2;
 	private static final Duration CLEANUP_INTERVAL = Duration.ofHours(6);
 	/** How much time one delete covers, so no delete holds many rows */
 	private static final Duration DELETE_STEP = Duration.ofHours(1);
@@ -114,6 +117,16 @@ public class AppLogsDbUtils {
 	 */
 	public static boolean isEnabled() {
 		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.APP_LOGS_ENABLED))
+				&& Utility.isAuditLogsDatabaseEnabled();
+	}
+
+	/**
+	 * Whether the calls to apps are counted on this server.
+	 *
+	 * @return true when both the audit logs database and app usage are on
+	 */
+	public static boolean isUsageEnabled() {
+		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.APP_USAGE_ENABLED))
 				&& Utility.isAuditLogsDatabaseEnabled();
 	}
 
@@ -204,11 +217,16 @@ public class AppLogsDbUtils {
 				Thread.sleep(Duration.ofMinutes(ThreadLocalRandom.current().nextLong(5, 60)));
 				while (true) {
 					try {
-						deleteOlderThan(Instant.now().minus(Duration.ofDays(retentionDays())));
+						deleteOlderThan("APP_LOGS", "LOG_TIMESTAMP",
+								daysAgo(Constants.APP_LOGS_RETENTION_DAYS, DEFAULT_RETENTION_DAYS));
+						Instant usageCutoff = daysAgo(Constants.APP_USAGE_RETENTION_DAYS, DEFAULT_USAGE_RETENTION_DAYS);
+						deleteOlderThan("APP_METRICS", "METRIC_MINUTE", usageCutoff);
+						AppUsageDbUtils.rollUpHours(Instant.now().minus(Duration.ofDays(KEEP_MINUTES_DAYS)));
+						deleteOlderThan("APP_USERS", "USAGE_DAY", usageCutoff);
 					} catch (InterruptedException e) {
 						throw e;
 					} catch (Exception e) {
-						classLogger.error("Could not delete old app logs", e);
+						classLogger.error("Could not delete old app logs and usage", e);
 					}
 					Thread.sleep(CLEANUP_INTERVAL);
 				}
@@ -221,39 +239,44 @@ public class AppLogsDbUtils {
 	}
 
 	/**
-	 * Deletes the rows logged before a time, an hour of them in each transaction.
+	 * Deletes a table's rows from before a time, an hour of them in each transaction.
 	 *
+	 * @param table  the table
+	 * @param column the column with the time of a row
 	 * @param cutoff the time
 	 * @return how many rows were deleted
 	 * @throws Exception when a delete fails
 	 */
-	static long deleteOlderThan(Instant cutoff) throws Exception {
+	static long deleteOlderThan(String table, String column, Instant cutoff) throws Exception {
 		IRDBMSEngine database = SystemEngineRegistry.getAuditLogsDb();
 		Timestamp end = AppLogsAppender.utc(cutoff.toEpochMilli());
 		long deleted = 0;
 		while (true) {
 			Timestamp oldest = QueryExecutionUtility.queryOne(database,
-					"SELECT MIN(LOG_TIMESTAMP) FROM APP_LOGS WHERE LOG_TIMESTAMP < ?",
+					"SELECT MIN(" + column + ") FROM " + table + " WHERE " + column + " < ?",
 					statement -> statement.setTimestamp(1, end), row -> row.getTimestamp(1));
 			if (oldest == null) {
 				return deleted;
 			}
 			Timestamp stepEnd = Timestamp.valueOf(oldest.toLocalDateTime().plus(DELETE_STEP));
 			Timestamp before = stepEnd.before(end) ? stepEnd : end;
-			deleted += QueryExecutionUtility.executeUpdate(database, "DELETE FROM APP_LOGS WHERE LOG_TIMESTAMP < ?",
+			deleted += QueryExecutionUtility.executeUpdate(database,
+					"DELETE FROM " + table + " WHERE " + column + " < ?",
 					statement -> statement.setTimestamp(1, before));
 		}
 	}
 
-	private static int retentionDays() {
-		String days = ValueUtils.trimToNull(Utility.getDIHelperProperty(Constants.APP_LOGS_RETENTION_DAYS));
-		if (days != null) {
+	/** The time as many days ago as a setting says, or a default when it is not set */
+	private static Instant daysAgo(String setting, int defaultDays) {
+		int days = defaultDays;
+		String value = ValueUtils.trimToNull(Utility.getDIHelperProperty(setting));
+		if (value != null) {
 			try {
-				return Math.max(1, Integer.parseInt(days));
+				days = Math.max(1, Integer.parseInt(value));
 			} catch (NumberFormatException e) {
-				classLogger.warn("{} is not a whole number: {}", Constants.APP_LOGS_RETENTION_DAYS, days);
+				classLogger.warn("{} is not a whole number: {}", setting, value);
 			}
 		}
-		return DEFAULT_RETENTION_DAYS;
+		return Instant.now().minus(Duration.ofDays(days));
 	}
 }

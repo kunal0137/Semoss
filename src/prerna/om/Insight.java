@@ -41,6 +41,7 @@ import java.util.Vector;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
@@ -350,8 +351,14 @@ public class Insight implements Serializable {
 				for (int i = 0; i < size; i++) {
 					String pixelString = pixelList.get(i);
 					classLogger.info("Pixel >>> {}", Utility.cleanLogString(pixelString));
+					long startedAt = System.nanoTime();
+					int earlierResults = runner.getResults().size();
+					boolean failed = true;
 					try {
 						runner.runPixel(pixelString, this);
+						// a reactor's error comes back as a result, and is not thrown
+						failed = runner.getResults().stream().skip(earlierResults)
+								.anyMatch(result -> result.getOpType().contains(PixelOperationType.ERROR));
 					} catch (SemossPixelException e) {
 						classLogger.error("Pixel execution halted for insight '{}', pixel: '{}'. Reason: {}",
 								this.insightId, pixelString, e.getMessage(), e);
@@ -362,6 +369,8 @@ public class Insight implements Serializable {
 						classLogger.error(
 								"Unexpected error during pixel execution for insight '{}', pixel: '{}'. Error: {}",
 								this.insightId, pixelString, e.getMessage(), e);
+					} finally {
+						logContext.countCall(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt), failed);
 					}
 				}
 			}

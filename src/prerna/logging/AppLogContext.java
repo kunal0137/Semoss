@@ -32,6 +32,8 @@ import java.util.Map;
 
 import org.apache.logging.log4j.ThreadContext;
 
+import prerna.engine.logging.AppLogsDbUtils;
+
 /**
  * Marks the lines logged while a pixel runs with the app it runs for, so
  * {@link AppLogsAppender} knows which app a line belongs to. The app is kept
@@ -96,6 +98,31 @@ public final class AppLogContext implements AutoCloseable {
 		copy.remove(SemossLogUtils.APP_ID);
 		copy.remove(SemossLogUtils.INSIGHT_ID);
 		return copy;
+	}
+
+	/**
+	 * Whether this is a call to the app from outside, and not a pixel the app runs
+	 * within a call, such as one its Python runs.
+	 *
+	 * @return true when no app was marked on the thread before
+	 */
+	public boolean isOutermost() {
+		return this.outer == null && this.outerAppId == null;
+	}
+
+	/**
+	 * Counts a call to the app that is open on this thread, for the person whose
+	 * request it is.
+	 *
+	 * @param durationMs how long the call took
+	 * @param failed     whether it ended in an error
+	 */
+	public void countCall(long durationMs, boolean failed) {
+		String appId = ThreadContext.get(SemossLogUtils.APP_ID);
+		if (isOutermost() && appId != null && AppLogsDbUtils.isUsageEnabled()) {
+			AppUsage.record(appId, ThreadContext.get(SemossLogUtils.USER_ID),
+					ThreadContext.get(SemossLogUtils.USER_TYPE), durationMs, failed);
+		}
 	}
 
 	@Override
