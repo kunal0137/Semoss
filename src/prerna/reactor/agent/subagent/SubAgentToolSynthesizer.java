@@ -131,14 +131,19 @@ public final class SubAgentToolSynthesizer {
     // Tool def builders
     private static Map<String, Object> buildNamedTool(SubAgentSpec spec) {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("prompt", schemaString(
-                "Task, instructions, and all task-specific context or data for the "
+        properties.put("prompt", schemaString(spec.isExternal()
+                ? "Everything " + spec.getAlias() + " needs to do the task. It runs outside this platform and gets "
+                        + "only this text: not this conversation, your files or your tools. Each call starts a new "
+                        + "conversation, so repeat what an earlier call said when it matters."
+                : "Task, instructions, and all task-specific context or data for the "
                         + spec.getAlias() + " subagent. The named subagent always uses its configured system prompt."));
-        properties.put("inherit_parent_workdir", schemaBool(
-                "When true, the subagent operates on YOUR resolved working directory (shared filesystem -- any "
-                        + "WriteFile/EditFile calls land in YOUR working directory). Stream + history stay isolated. "
-                        + "Use this when you want multiple subagents to collaborate on files in one place. "
-                        + "Default: false (subagent gets its own private room folder)."));
+        if (!spec.isExternal()) {
+            properties.put("inherit_parent_workdir", schemaBool(
+                    "When true, the subagent operates on YOUR resolved working directory (shared filesystem -- any "
+                            + "WriteFile/EditFile calls land in YOUR working directory). Stream + history stay isolated. "
+                            + "Use this when you want multiple subagents to collaborate on files in one place. "
+                            + "Default: false (subagent gets its own private room folder)."));
+        }
 		properties.put("completionMode", schemaString(
 				"WAIT (default): collect the result with WaitForSubAgent. POST: the result is posted to this room "
 						+ "when the subagent finishes. POST_AND_CONTINUE: the result is posted, then a new run starts in "

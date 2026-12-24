@@ -40,6 +40,7 @@ import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.reactor.agent.AgentRunTarget;
 import prerna.reactor.agent.AgentRunner;
+import prerna.reactor.agent.a2a.ExternalAgents;
 import prerna.reactor.agent.config.SubAgentSpec;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.run.AgentRunService;
@@ -283,18 +284,24 @@ public final class SubAgentDispatcher {
 		}
 	}
 
-	private static SubAgentResult toSubAgentResult(String jobId, Map<String, Object> run) {
+	/** A child's run for the model; what an external agent wrote is marked as such. */
+	static SubAgentResult toSubAgentResult(String jobId, Map<String, Object> run) {
 		String status = ValueUtils.toNonBlankString(run.get("status"));
+		boolean external = ExternalAgents.isExternalHarness(ValueUtils.toNonBlankString(run.get("harnessType")));
 		if (AgentRunStatus.COMPLETED.name().equals(status)) {
 			String finalText = ValueUtils.toNonBlankString(run.get("finalText"));
 			if (finalText == null) {
 				return SubAgentResult.failed(jobId, "Subagent completed but produced no output");
 			}
-			return SubAgentResult.succeeded(jobId, finalText);
+			return SubAgentResult.succeeded(jobId,
+					external ? ExternalAgents.asInformation(finalText) : finalText);
 		}
 		if (AgentRunStatus.FAILED.name().equals(status)) {
 			String error = ValueUtils.toNonBlankString(run.get("errorMessage"));
-			return SubAgentResult.failed(jobId, error == null ? "Subagent failed" : error);
+			if (error == null) {
+				return SubAgentResult.failed(jobId, "Subagent failed");
+			}
+			return SubAgentResult.failed(jobId, external ? ExternalAgents.asInformation(error) : error);
 		}
 		if (AgentRunStatus.CANCELLED.name().equals(status)) {
 			return SubAgentResult.cancelled(jobId);

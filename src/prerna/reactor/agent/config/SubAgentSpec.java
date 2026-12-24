@@ -55,8 +55,17 @@ public final class SubAgentSpec {
 	private final String alias;
 	private final String workspaceId;
 	private final String description;
+	private final boolean external;
 
+	/** A subagent the platform runs itself. */
 	public SubAgentSpec(String alias, String workspaceId, String description) {
+		this(alias, workspaceId, description, false);
+	}
+
+	/**
+	 * @param external whether the agent runs outside the platform
+	 */
+	public SubAgentSpec(String alias, String workspaceId, String description, boolean external) {
 		if (alias == null || alias.trim().isEmpty()) {
 			throw new IllegalArgumentException("alias is required");
 		}
@@ -66,6 +75,7 @@ public final class SubAgentSpec {
 		this.alias = alias.trim();
 		this.workspaceId = workspaceId.trim();
 		this.description = description;
+		this.external = external;
 	}
 
 	/**
@@ -130,6 +140,11 @@ public final class SubAgentSpec {
 		return description;
 	}
 
+	/** Whether the agent runs outside the platform, so it sees only its prompt. */
+	public boolean isExternal() {
+		return external;
+	}
+
 	@Override
 	public boolean equals(Object o) {
 		if (this == o) {
@@ -140,12 +155,12 @@ public final class SubAgentSpec {
 		}
 		SubAgentSpec that = (SubAgentSpec) o;
 		return alias.equals(that.alias) && workspaceId.equals(that.workspaceId)
-				&& Objects.equals(description, that.description);
+				&& Objects.equals(description, that.description) && external == that.external;
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(alias, workspaceId, description);
+		return Objects.hash(alias, workspaceId, description, external);
 	}
 
 	@Override

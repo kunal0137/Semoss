@@ -50,6 +50,7 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.om.Insight;
+import prerna.reactor.agent.a2a.ExternalAgents;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
@@ -262,12 +263,14 @@ public final class ChildRunCompletionService {
 				ValueUtils.trimToNull(completion.get("finalText")),
 				ValueUtils.trimToNull(completion.get("errorMessage")),
 				ValueUtils.trimToNull(completion.get("parentRequestJson")),
-				parsed == null ? null : parsed.getHumanExecutorLabel(), parsed == null ? null : parsed.getInput());
+				parsed == null ? null : parsed.getHumanExecutorLabel(), parsed == null ? null : parsed.getInput(),
+				parsed != null && ExternalAgents.isExternalHarness(parsed.getHarnessType()));
 	}
 
 	static record Delivery(String childRunId, String parentRunId, String parentRoomId, String userId, String userType,
 			AgentRunStatus status, SubAgentRunCompletionMode mode, String finalText, String errorMessage,
-			String parentRequestJson, String humanExecutorLabel, String childInput) {
+			String parentRequestJson, String humanExecutorLabel, String childInput,
+			boolean external) {
 
 		/**
 		 * Returns the id and login type of the user whose parent room the result goes
@@ -304,8 +307,7 @@ public final class ChildRunCompletionService {
 
 	private static String messageText(Delivery delivery, boolean depthExceeded, List<Map<String, Object>> files) {
 		String text = delivery.humanExecutorLabel() != null ? humanMessageText(delivery) + fileList(files, false)
-				: agentMessageText(delivery.childRunId(), delivery.status(), delivery.finalText(),
-						delivery.errorMessage());
+				: agentMessageText(delivery);
 		if (depthExceeded) {
 			text += "\n\nAutomatic continuation was skipped because the continuation limit was reached.";
 		}
@@ -387,17 +389,25 @@ public final class ChildRunCompletionService {
 		};
 	}
 
-	private static String agentMessageText(String childRunId, AgentRunStatus status, String finalText,
-			String errorMessage) {
+	/** What the child wrote; an external agent's words reach a run with the owner's tools. */
+	private static String written(Delivery delivery, String text) {
+		return delivery.external() ? ExternalAgents.asInformation(text) : text;
+	}
+
+	static String agentMessageText(Delivery delivery) {
+		String childRunId = delivery.childRunId();
+		AgentRunStatus status = delivery.status();
 		String text;
 		if (status == AgentRunStatus.COMPLETED) {
-			text = "Subagent " + childRunId + " completed:\n\n" + defaultText(finalText, "(no output)");
+			text = "Subagent " + childRunId + " completed:\n\n"
+					+ written(delivery, defaultText(delivery.finalText(), "(no output)"));
 		} else if (status == AgentRunStatus.CANCELLED) {
 			text = "Subagent " + childRunId + " was cancelled.";
 		} else {
 			// Error text becomes model context, so keep it bounded.
 			text = "Subagent " + childRunId + " failed:\n\n"
-					+ truncate(defaultText(errorMessage, "Unknown failure"), MAX_ERROR_TEXT_LENGTH);
+					+ written(delivery, truncate(defaultText(delivery.errorMessage(), "Unknown failure"),
+							MAX_ERROR_TEXT_LENGTH));
 		}
 		return text;
 	}

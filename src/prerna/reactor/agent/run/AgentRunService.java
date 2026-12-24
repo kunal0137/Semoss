@@ -1139,7 +1139,6 @@ public final class AgentRunService {
 	 * @param request what to run
 	 * @param user    the run's user, who owns the room
 	 * @return the request, changed only for an external agent
-	 * @throws IllegalArgumentException when an external agent is run as a subagent
 	 */
 	private static AgentRunRequest withAgentHarness(AgentRunRequest request, Pair<String, String> user) {
 		String workspaceId = ValueUtils.trimToNull(request.getWorkspaceId());
@@ -1152,13 +1151,7 @@ public final class AgentRunService {
 					: AgentRunner.extractWorkspaceIdFromOptionField(roomWorkspace(options.get(0)));
 		}
 		String harnessType = ExternalAgents.harnessFor(workspaceId, request.getHarnessType());
-		if (!ExternalAgents.isExternalHarness(harnessType)) {
-			return request;
-		}
-		if (request.getParentRunId() != null) {
-			throw new IllegalArgumentException("An external agent cannot be used as a subagent yet");
-		}
-		return request.withHarnessType(harnessType);
+		return ExternalAgents.isExternalHarness(harnessType) ? request.withHarnessType(harnessType) : request;
 	}
 
 	/** The workspace field of a room's options, from the row that holds them, or null. */

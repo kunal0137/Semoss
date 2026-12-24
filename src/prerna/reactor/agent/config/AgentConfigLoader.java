@@ -1036,7 +1036,8 @@ public final class AgentConfigLoader {
 					: StringUtils.trimToNull(String.valueOf(targetWorkspace.get("description")));
 			try {
 				String alias = SubAgentSpec.generateAlias(agentName, workspaceId, seenAliases);
-				out.add(new SubAgentSpec(alias, workspaceId, description));
+				out.add(new SubAgentSpec(alias, workspaceId, description,
+						SecurityProjectUtils.isExternalAgent(workspaceId)));
 			} catch (IllegalArgumentException e) {
 				logger.warn("AgentConfigLoader: invalid subagent workspaceId='{}': {}", workspaceId, e.getMessage());
 			}
