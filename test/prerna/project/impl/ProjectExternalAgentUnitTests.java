@@ -268,13 +268,15 @@ class ProjectExternalAgentUnitTests {
 		when(project.getSmssProp()).thenReturn(loaded);
 
 		Connection connection = new Connection(ADDRESS, AuthType.API_KEY, "X-Key", "back\\slash=1");
-		ProjectExternalAgent.save(project, connection);
+		ProjectExternalAgent.save(project, connection, "guardrail-1");
 
 		assertEquals(connection, ProjectExternalAgent.read(project));
+		assertEquals("guardrail-1", ProjectExternalAgent.readGuardrail(project));
 		Connection oauth = oauth(ADDRESS, Protocol.JSONRPC_0_3, TOKEN_ADDRESS, "client", "a b", TOKEN);
-		ProjectExternalAgent.save(project, oauth);
+		ProjectExternalAgent.save(project, oauth, null);
 		assertEquals(oauth, ProjectExternalAgent.read(project));
-		ProjectExternalAgent.save(project, connection);
+		assertNull(ProjectExternalAgent.readGuardrail(project));
+		ProjectExternalAgent.save(project, connection, null);
 		assertEquals(connection, ProjectExternalAgent.read(project));
 		Properties written = new Properties();
 		try (var reader = Files.newBufferedReader(file)) {

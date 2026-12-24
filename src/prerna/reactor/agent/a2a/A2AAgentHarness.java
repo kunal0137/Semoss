@@ -43,6 +43,8 @@ import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.engine.impl.model.message.MessageType;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.project.api.IProject;
 import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectExternalAgent.Connection;
 import prerna.reactor.agent.AgentHarnessResult;
@@ -63,6 +65,10 @@ import prerna.util.Utility;
  * ({@link A2AConversation}), so the next message goes on where the last one
  * ended. A task that asks something back ends the run with the question as its
  * reply, and the next message answers it. A stop is passed on to the agent.
+ * <p>
+ * When the agent has a guardrail ({@link ExternalAgentGuardrail}), it checks the
+ * message before anything is sent, and the whole reply before any of it is shown
+ * or saved, so the reply does not stream.
  */
 public final class A2AAgentHarness implements IAgentHarness {
 
@@ -102,7 +108,15 @@ public final class A2AAgentHarness implements IAgentHarness {
 	@Override
 	public AgentHarnessResult execute(AgentRunContext ctx) throws Exception {
 		String workspaceId = ctx.getAgentConfig().getWorkspaceId();
-		Connection connection = ProjectExternalAgent.read(Utility.getProject(workspaceId));
+		IProject project = Utility.getProject(workspaceId);
+		Connection connection;
+		String guardrailId;
+		// The run began, so the person may use the agent. One who may only through
+		// another agent cannot read its project, so the platform does
+		try (PlatformOperation operation = PlatformOperation.begin("external agent connection")) {
+			connection = ProjectExternalAgent.read(project);
+			guardrailId = ProjectExternalAgent.readGuardrail(project);
+		}
 		if (connection == null) {
 			throw new IllegalStateException("This external agent has no address. Its owner can set it on the agent's page");
 		}
@@ -110,9 +124,11 @@ public final class A2AAgentHarness implements IAgentHarness {
 			throw new IllegalStateException(
 					"This external agent's sign in has no token. Its owner can add it on the agent's page");
 		}
+		ExternalAgentGuardrail guardrail = guardrailId == null ? null
+				: new ExternalAgentGuardrail(guardrailId, ctx.getInsight());
 		try (A2AClient client = new A2AClient(connection, READ_TIMEOUT)) {
-			return new Exchange(ctx, connection, client, A2AConversation.agentKey(workspaceId, connection.address()))
-					.run();
+			return new Exchange(ctx, connection, client, A2AConversation.agentKey(workspaceId, connection.address()),
+					guardrail).run();
 		}
 	}
 
@@ -123,6 +139,7 @@ public final class A2AAgentHarness implements IAgentHarness {
 		private final Connection connection;
 		private final A2AClient client;
 		private final String agentKey;
+		private final ExternalAgentGuardrail guardrail;
 		private final String runId;
 		private final AgentRunStreamService streams = AgentRunStreamService.get();
 		private final long deadline;
@@ -130,11 +147,13 @@ public final class A2AAgentHarness implements IAgentHarness {
 		private A2AReply reply = new A2AReply();
 		private String questionId;
 
-		Exchange(AgentRunContext ctx, Connection connection, A2AClient client, String agentKey) {
+		Exchange(AgentRunContext ctx, Connection connection, A2AClient client, String agentKey,
+				ExternalAgentGuardrail guardrail) {
 			this.ctx = ctx;
 			this.connection = connection;
 			this.client = client;
 			this.agentKey = agentKey;
+			this.guardrail = guardrail;
 			this.runId = ctx.getRunId();
 			int maxSeconds = ctx.getAgentConfig().getBudgets().getMaxSeconds();
 			this.deadline = System.nanoTime()
@@ -144,6 +163,9 @@ public final class A2AAgentHarness implements IAgentHarness {
 		AgentHarnessResult run() throws Exception {
 			try {
 				streams.beginModelCall(runId);
+				if (guardrail != null) {
+					guardrail.requireMayBeSent(ctx.getInput());
+				}
 				card = client.readCard();
 				A2AConversation conversation = A2AConversation.latest(ctx.getRoom().getMessages(), agentKey);
 				reply = new A2AReply(taskBefore(conversation));
@@ -156,6 +178,9 @@ public final class A2AAgentHarness implements IAgentHarness {
 				if (Thread.interrupted() || e instanceof AgentCancelledException || e instanceof InterruptedException) {
 					cancelTask();
 					throw new AgentCancelledException();
+				}
+				if (guardrail != null && e instanceof A2AException error && error.quotesTheAgent()) {
+					guardrail.requireMayBeShown(e.getMessage());
 				}
 				throw e;
 			}
@@ -234,11 +259,11 @@ public final class A2AAgentHarness implements IAgentHarness {
 		private boolean take(JSONObject result) {
 			checkTime();
 			A2AReply.Update update = reply.accept(result);
-			if (update.progress() != null) {
+			if (update.progress() != null && guardrail == null) {
 				streams.acceptEnvelope(runId,
 						Map.of("stream_type", "thinking", "data", Map.of("thinking", update.progress() + "\n")));
 			}
-			if (update.text() != null) {
+			if (update.text() != null && guardrail == null) {
 				streams.acceptEnvelope(runId,
 						Map.of("stream_type", "content", "data", Map.of("content", update.text())));
 			}
@@ -288,6 +313,10 @@ public final class A2AAgentHarness implements IAgentHarness {
 		/** Saves the reply, or fails the run when the agent's task failed. */
 		private AgentHarnessResult finish() {
 			String text = reply.text();
+			if (guardrail != null && text != null) {
+				// The text holds the message a failure is given with too
+				guardrail.requireMayBeShown(text);
+			}
 			switch (reply.state()) {
 			case FAILED -> throw new IllegalStateException(withReason("The agent could not finish"));
 			case REJECTED -> throw new IllegalStateException(withReason("The agent did not take this request"));

@@ -55,6 +55,8 @@ public final class A2AException extends RuntimeException {
 
 	/** The A2A error code, the same for each transport, or {@link #NO_CODE}. */
 	private final int code;
+	/** Whether the message holds text the agent wrote. */
+	private final boolean quotesTheAgent;
 
 	/** An error the agent did not answer with itself. */
 	public A2AException(String message) {
@@ -70,6 +72,24 @@ public final class A2AException extends RuntimeException {
 	A2AException(String message, int code, Throwable cause) {
 		super(message, cause);
 		this.code = code;
+		this.quotesTheAgent = cause instanceof A2AException quoting && quoting.quotesTheAgent;
+	}
+
+	/** An error whose message holds text the agent wrote. */
+	private A2AException(String message, int code) {
+		super(message);
+		this.code = code;
+		this.quotesTheAgent = true;
+	}
+
+	/** An error the agent answered with, with the agent's own words in the message. */
+	static A2AException quoting(String message, int code) {
+		return new A2AException(message, code);
+	}
+
+	/** Whether the message holds text the agent wrote. */
+	boolean quotesTheAgent() {
+		return quotesTheAgent;
 	}
 
 	/**

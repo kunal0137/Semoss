@@ -41,8 +41,9 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * Changes where an external agent is and how it is signed in to. A saved token
- * is kept only while the address and the way to sign in stay the same.
+ * Changes where an external agent is, how it is signed in to and the guardrail
+ * that checks its messages and replies. A saved token is kept only while the
+ * address and the way to sign in stay the same.
  */
 public class SetExternalAgentReactor extends AbstractReactor {
 
@@ -50,8 +51,8 @@ public class SetExternalAgentReactor extends AbstractReactor {
 		this.keysToGet = new String[] { ReactorKeysEnum.WORKSPACE_ID.getKey(), ExternalAgentKeys.ADDRESS,
 				ExternalAgentKeys.PROTOCOL, ExternalAgentKeys.AUTH_TYPE,
 				ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN, ExternalAgentKeys.TOKEN_ADDRESS,
-				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE };
-		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0 };
+				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE, ExternalAgentKeys.GUARDRAIL };
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -65,20 +66,24 @@ public class SetExternalAgentReactor extends AbstractReactor {
 		ProjectExternalAgent.requireUserCanSet(user, connection.address(), saved == null ? null : saved.address());
 		// A connection that does not work is not saved over one that may
 		ExternalAgents.test(connection);
-		ProjectExternalAgent.save(project, connection);
-		return new NounMetadata(ExternalAgentKeys.describe(workspaceId, connection), PixelDataType.MAP);
+		String guardrailId = ExternalAgentKeys.guardrail(user, this.keyValue.get(ExternalAgentKeys.GUARDRAIL),
+				ProjectExternalAgent.readGuardrail(project), this.insight);
+		ProjectExternalAgent.save(project, connection, guardrailId);
+		ExternalAgentKeys.useGuardrail(user, workspaceId, guardrailId);
+		return new NounMetadata(ExternalAgentKeys.describe(workspaceId, connection, guardrailId), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		ReactorDefinition definition = super.getReactorDefinition().description("""
-				Change the address and sign in of an external agent, after checking that the agent answers there. The \
-				user must own the agent. When only admins can connect external agents \
+				Change the address, sign in and guardrail of an external agent, after checking that the agent answers \
+				there. The user must own the agent. When only admins can connect external agents \
 				(ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT), another owner can change the sign in but not the address.""")
 				.key(ReactorKeysEnum.WORKSPACE_ID, "The external agent");
-		return ExternalAgentKeys.describe(definition, """
+		ExternalAgentKeys.describe(definition, """
 				The bearer token, the API key, or the OAuth client's secret. Leave it out, or send the mask \
 				GetExternalAgent returns, to keep the saved one; a new address, way to sign in, token address or \
-				client needs it again.""").output(Map.class, ExternalAgentKeys.OUTPUT_DESCRIPTION);
+				client needs it again.""");
+		return ExternalAgentKeys.describeGuardrail(definition, "Leave it out to keep the saved one.").output(Map.class, ExternalAgentKeys.OUTPUT_DESCRIPTION);
 	}
 }

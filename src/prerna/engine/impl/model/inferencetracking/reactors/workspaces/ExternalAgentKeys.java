@@ -28,15 +28,28 @@
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
+import prerna.auth.access.EngineGrantee;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogDependencyRole;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.auth.utils.SecurityEngineAccessUtils;
+import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
+import prerna.engine.api.IEngine;
+import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectExternalAgent.AuthType;
@@ -46,6 +59,7 @@ import prerna.project.impl.ProjectExternalAgent.Protocol;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.a2a.A2AAgentCard;
+import prerna.reactor.agent.a2a.ExternalAgentGuardrail;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -54,6 +68,8 @@ import prerna.util.ValueUtils;
  * The keys, checks and outputs the reactors for external agents share.
  */
 final class ExternalAgentKeys {
+
+	private static final Logger classLogger = LogManager.getLogger(ExternalAgentKeys.class);
 
 	/** The agent's address. */
 	static final String ADDRESS = "address";
@@ -72,6 +88,11 @@ final class ExternalAgentKeys {
 	/** The scope the OAuth client asks for. */
 	static final String SCOPE = "scope";
 
+	/** The guardrail that checks what goes to the agent and comes back. */
+	static final String GUARDRAIL = "guardrail";
+	/** The value for no guardrail. */
+	private static final String NO_GUARDRAIL = "none";
+
 	private static final String ADDRESS_DESCRIPTION = """
 			The agent's https address: the one its A2A card is under, the address of the card itself, or the \
 			one its messages go to. With a protocol other than card it must be the one its messages go to.""";
@@ -83,7 +104,7 @@ final class ExternalAgentKeys {
 
 	static final String OUTPUT_DESCRIPTION = """
 			The agent's workspace_id, address, protocol, auth_type, auth_header, auth_token as a mask, \
-			token_address, client_id and scope""";
+			token_address, client_id and scope, and its guardrail and guardrail_name, empty for none""";
 
 	private ExternalAgentKeys() {
 	}
@@ -118,6 +139,71 @@ final class ExternalAgentKeys {
 				: new OAuthClient(keyValue.get(TOKEN_ADDRESS), keyValue.get(CLIENT_ID), keyValue.get(SCOPE));
 		return new Connection(keyValue.get(ADDRESS), Protocol.of(keyValue.get(PROTOCOL)), authType,
 				keyValue.get(AUTH_HEADER), keyValue.get(AUTH_TOKEN), oauth);
+	}
+
+	/**
+	 * Describes the key of the guardrail.
+	 *
+	 * @param definition the definition of a reactor that saves it
+	 * @param whenLeftOut what leaving it out does
+	 * @return the definition
+	 */
+	static ReactorDefinition describeGuardrail(ReactorDefinition definition, String whenLeftOut) {
+		return definition.key(GUARDRAIL, """
+				The engine id of a guardrail that checks each message before it goes to the agent and each reply before \
+				it is shown, or none. Text it blocks, or cannot check, goes no further, and replies do not stream. \
+				""" + whenLeftOut);
+	}
+
+	/**
+	 * The guardrail to save with a connection. One the agent does not have yet is
+	 * tried first, since an agent whose guardrail cannot run answers nobody.
+	 *
+	 * @param entered the value a person sent, or null for none
+	 * @param saved   the guardrail the agent has now, or null
+	 * @return the guardrail's engine id, or null for none
+	 * @throws IllegalArgumentException when it is not a guardrail the user can view,
+	 *                                  or it cannot run
+	 */
+	static String guardrail(User user, String entered, String saved, Insight insight) {
+		String guardrailId = entered == null ? saved : ValueUtils.trimToNull(entered);
+		if (guardrailId == null || NO_GUARDRAIL.equalsIgnoreCase(guardrailId)) {
+			return null;
+		}
+		if (guardrailId.equals(saved)) {
+			return saved;
+		}
+		if (!SecurityEngineUtils.userCanViewEngine(user, guardrailId)
+				|| SecurityEngineUtils.getEngineType(guardrailId) != IEngine.CATALOG_TYPE.GUARDRAIL) {
+			throw new IllegalArgumentException("The guardrail does not exist, or you do not have access to it");
+		}
+		new ExternalAgentGuardrail(guardrailId, insight).requireRuns();
+		return guardrailId;
+	}
+
+	/**
+	 * Records that an agent uses its guardrail, and lets the agent's runs call it
+	 * for people who have no access to it themselves when the user owns it.
+	 */
+	static void useGuardrail(User user, String workspaceId, String guardrailId) {
+		String type = IEngine.CATALOG_TYPE.GUARDRAIL.name();
+		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId,
+				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), List.of(CatalogDependencyRole.GUARDRAIL),
+						guardrailId == null ? List.of()
+								: List.of(Dependency.automatic(guardrailId, type, CatalogDependencyRole.GUARDRAIL,
+										"Checks the agent's messages and replies"))));
+		if (guardrailId == null || !SecurityEngineUtils.userIsOwner(user, guardrailId) || SecurityEngineAccessUtils
+				.getGranteePermission(EngineGrantee.ofApp(workspaceId), guardrailId, false) != null) {
+			return;
+		}
+		try {
+			SecurityEngineUtils.setEngineGranteePermission(user, workspaceId, IEngine.CATALOG_TYPE.PROJECT.name(),
+					guardrailId, AccessPermissionEnum.READ_ONLY.getLevelName(), null);
+		} catch (Exception e) {
+			// People with access to the guardrail can still use the agent
+			classLogger.warn("Agent {} could not be given access to guardrail {}", workspaceId, guardrailId, e);
+		}
 	}
 
 	/**
@@ -165,8 +251,8 @@ final class ExternalAgentKeys {
 		return project;
 	}
 
-	/** A connection for its editors, with a saved token as its mask. */
-	static Map<String, Object> describe(String workspaceId, Connection connection) {
+	/** A connection for its editors, with a saved token as its mask, and the agent's guardrail. */
+	static Map<String, Object> describe(String workspaceId, Connection connection, String guardrailId) {
 		Map<String, Object> map = new LinkedHashMap<>();
 		map.put("workspace_id", workspaceId);
 		map.put("address", connection == null ? "" : connection.address());
@@ -178,6 +264,9 @@ final class ExternalAgentKeys {
 		map.put("token_address", oauth == null ? "" : oauth.tokenAddress());
 		map.put("client_id", oauth == null ? "" : oauth.clientId());
 		map.put("scope", oauth == null ? "" : ValueUtils.trimToEmpty(oauth.scope()));
+		map.put("guardrail", ValueUtils.trimToEmpty(guardrailId));
+		map.put("guardrail_name", guardrailId == null ? ""
+				: ValueUtils.trimToEmpty(SecurityEngineUtils.getEngineAliasForId(guardrailId)));
 		return map;
 	}
 

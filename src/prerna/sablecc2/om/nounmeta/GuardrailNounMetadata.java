@@ -38,6 +38,8 @@ public class GuardrailNounMetadata extends NounMetadata {
 	public static final String PASS_KEY ="pass";
 	public static final String RETURN_PROMPT_KEY = "returnPrompt";
 	public static final String FULL_DETAILS_KEY = "fullDetails";
+	/** Only in the details of a judge that could not evaluate the text: the verdict set for that case. */
+	public static final String JUDGE_ERROR_VERDICT_KEY = "judgeErrorVerdict";
 	
 	/**
 	 * Default constructor for preset nouns
@@ -73,5 +75,15 @@ public class GuardrailNounMetadata extends NounMetadata {
 	 */
 	public Object getFullDetails() {
 		return ((Map<String, Object>)this.value).get(FULL_DETAILS_KEY);
+	}
+
+	/**
+	 * Whether the guardrail could not evaluate the text, so {@link #isPass()} is
+	 * the verdict set for a judge that fails, and says nothing about the text.
+	 *
+	 * @return true when its judge failed or gave no usable answer
+	 */
+	public boolean couldNotEvaluate() {
+		return getFullDetails() instanceof Map<?, ?> details && details.containsKey(JUDGE_ERROR_VERDICT_KEY);
 	}
 }

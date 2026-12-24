@@ -49,8 +49,8 @@ public class AddExternalAgentReactor extends AddWorkspaceReactor {
 	public AddExternalAgentReactor() {
 		this.keysToGet = new String[] { NAME, DESCRIPTION, ExternalAgentKeys.ADDRESS, ExternalAgentKeys.PROTOCOL, ExternalAgentKeys.AUTH_TYPE,
 				ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN, ExternalAgentKeys.TOKEN_ADDRESS,
-				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE };
-		this.keyRequired = new int[] { 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE, ExternalAgentKeys.GUARDRAIL };
+		this.keyRequired = new int[] { 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -61,9 +61,12 @@ public class AddExternalAgentReactor extends AddWorkspaceReactor {
 		ExternalAgentKeys.requireUserCanAdd(owner, connection.address());
 		// An agent that cannot be reached or spoken to is not added
 		ExternalAgents.test(connection);
+		String guardrailId = ExternalAgentKeys.guardrail(owner, this.keyValue.get(ExternalAgentKeys.GUARDRAIL), null,
+				this.insight);
 		return createWorkspace((user, project) -> {
-			ProjectExternalAgent.save(project, connection);
+			ProjectExternalAgent.save(project, connection, guardrailId);
 			SecurityProjectUtils.setExternalAgent(user, project.getProjectId(), true);
+			ExternalAgentKeys.useGuardrail(user, project.getProjectId(), guardrailId);
 		});
 	}
 
@@ -74,7 +77,8 @@ public class AddExternalAgentReactor extends AddWorkspaceReactor {
 				in the catalog that can be shared and chatted with; it keeps its own model, tools and steps. When only \
 				admins can connect external agents (ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT), other users are refused.""")
 				.key(NAME, "The agent's name here").key(DESCRIPTION, "What the agent is for");
-		return ExternalAgentKeys.describe(definition, ExternalAgentKeys.AUTH_TOKEN_DESCRIPTION)
+		ExternalAgentKeys.describe(definition, ExternalAgentKeys.AUTH_TOKEN_DESCRIPTION);
+		return ExternalAgentKeys.describeGuardrail(definition, "Defaults to none.")
 				.output(String.class, "The new agent's workspace id");
 	}
 }

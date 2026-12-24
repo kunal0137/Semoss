@@ -94,9 +94,11 @@ public interface IProject extends IEngine, IMCP {
 	String A2A_OAUTH_CLIENT = "A2A_OAUTH_CLIENT";
 	/** The scope asked for with it, blank for none. */
 	String A2A_OAUTH_SCOPE = "A2A_OAUTH_SCOPE";
+	/** The guardrail that checks what goes to an external agent and what it replies, blank for none. */
+	String A2A_GUARDRAIL = "A2A_GUARDRAIL";
 	/** Every setting of an external agent. */
 	List<String> A2A_SETTINGS = List.of(A2A_ENDPOINT, A2A_PROTOCOL, A2A_AUTH_TYPE, A2A_AUTH_HEADER, A2A_AUTH_TOKEN,
-			A2A_OAUTH_ENDPOINT, A2A_OAUTH_CLIENT, A2A_OAUTH_SCOPE);
+			A2A_OAUTH_ENDPOINT, A2A_OAUTH_CLIENT, A2A_OAUTH_SCOPE, A2A_GUARDRAIL);
 
 	String BLOCK_FILE_NAME = "blocks.json";
 

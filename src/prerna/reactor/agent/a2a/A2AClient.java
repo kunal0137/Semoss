@@ -506,8 +506,8 @@ final class A2AClient implements Closeable {
 
 	private static A2AException agentError(JSONObject error, int code) {
 		String message = ValueUtils.trimToNull(error.optString("message", null));
-		return new A2AException("The agent answered with an error: "
-				+ (message == null ? "code " + code : StringUtils.abbreviate(message, MAX_ERROR_CHARS)), code, null);
+		return A2AException.quoting("The agent answered with an error: "
+				+ (message == null ? "code " + code : StringUtils.abbreviate(message, MAX_ERROR_CHARS)), code);
 	}
 
 	/**

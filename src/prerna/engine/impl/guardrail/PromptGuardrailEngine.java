@@ -113,7 +113,7 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 					this.judgeErrorVerdict, e.getMessage(), e);
 			Map<String, Object> details = new HashMap<>();
 			details.put("classification", "ERROR");
-			details.put("judgeErrorVerdict", this.judgeErrorVerdict.name());
+			details.put(GuardrailNounMetadata.JUDGE_ERROR_VERDICT_KEY, this.judgeErrorVerdict.name());
 			details.put("error", e.getMessage());
 			details.put("modelEngineId", this.modelEngineId);
 			return new GuardrailNounMetadata(this.judgeErrorVerdict.passes(), textToJudge, details);
@@ -128,7 +128,7 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 		details.put("classification", classification);
 		details.put("modelEngineId", this.modelEngineId);
 		if (!namesVerdict) {
-			details.put("judgeErrorVerdict", this.judgeErrorVerdict.name());
+			details.put(GuardrailNounMetadata.JUDGE_ERROR_VERDICT_KEY, this.judgeErrorVerdict.name());
 		}
 
 		String returnPrompt = pass || this.blockedMessage == null ? textToJudge : this.blockedMessage;

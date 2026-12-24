@@ -53,14 +53,14 @@ public class GetExternalAgentReactor extends AbstractReactor {
 		organizeKeys();
 		String workspaceId = this.keyValue.get(ReactorKeysEnum.WORKSPACE_ID.getKey());
 		IProject project = ExternalAgentKeys.requireEditable(requireUser(), workspaceId);
-		return new NounMetadata(ExternalAgentKeys.describe(workspaceId, ProjectExternalAgent.read(project)),
-				PixelDataType.MAP);
+		return new NounMetadata(ExternalAgentKeys.describe(workspaceId, ProjectExternalAgent.read(project),
+				ProjectExternalAgent.readGuardrail(project)), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Get the address and sign in of an external agent. The user must be able to edit it.")
+				.description("Get the address, sign in and guardrail of an external agent. The user must be able to edit it.")
 				.key(ReactorKeysEnum.WORKSPACE_ID, "The external agent")
 				.output(Map.class, ExternalAgentKeys.OUTPUT_DESCRIPTION);
 	}

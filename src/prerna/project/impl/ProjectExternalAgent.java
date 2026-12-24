@@ -382,6 +382,17 @@ public final class ProjectExternalAgent {
 		return project == null ? null : read(project.getExternalAgentSettings());
 	}
 
+	/**
+	 * The guardrail that checks an external agent's messages and replies.
+	 *
+	 * @param project the project
+	 * @return the guardrail's engine id, or null for none
+	 */
+	public static String readGuardrail(IProject project) {
+		return project == null ? null
+				: ValueUtils.trimToNull(project.getExternalAgentSettings().getProperty(IProject.A2A_GUARDRAIL));
+	}
+
 	/** The connection smss properties hold, or null when they have none. */
 	private static Connection read(Properties smss) {
 		String address = smss == null ? null : ValueUtils.trimToNull(smss.getProperty(IProject.A2A_ENDPOINT));
@@ -495,15 +506,17 @@ public final class ProjectExternalAgent {
 	}
 
 	/**
-	 * Saves an external agent's address and sign in on its project's smss. The
-	 * loaded project follows, the token is recorded for redaction, and the smss is
-	 * pushed to the cluster.
+	 * Saves an external agent's address, sign in and guardrail on its project's
+	 * smss. The loaded project follows, the token is recorded for redaction, and the
+	 * smss is pushed to the cluster.
 	 *
-	 * @param project    the project
-	 * @param connection the connection
+	 * @param project     the project
+	 * @param connection  the connection
+	 * @param guardrailId the guardrail that checks its messages and replies, or null
+	 *                    for none
 	 * @throws IllegalArgumentException when the smss cannot be written
 	 */
-	public static void save(IProject project, Connection connection) {
+	public static void save(IProject project, Connection connection, String guardrailId) {
 		Map<String, String> values = new LinkedHashMap<>();
 		values.put(IProject.A2A_ENDPOINT, connection.address());
 		values.put(IProject.A2A_PROTOCOL, connection.protocol() == null ? "" : connection.protocol().value());
@@ -514,6 +527,7 @@ public final class ProjectExternalAgent {
 		values.put(IProject.A2A_OAUTH_ENDPOINT, oauth == null ? "" : oauth.tokenAddress());
 		values.put(IProject.A2A_OAUTH_CLIENT, oauth == null ? "" : oauth.clientId());
 		values.put(IProject.A2A_OAUTH_SCOPE, oauth == null || oauth.scope() == null ? "" : oauth.scope());
+		values.put(IProject.A2A_GUARDRAIL, Objects.requireNonNullElse(guardrailId, ""));
 
 		String projectId = project.getProjectId();
 		try {

@@ -552,7 +552,7 @@ public class JevPolicyGuardrailEngine extends AbstractGuardrailReactorFunctionEn
 		details.put("outcome", "ERROR");
 		details.put("outcomeType", "EVALUATION_ERROR");
 		details.put("error", error.getMessage());
-		details.put("judgeErrorVerdict", judgeErrorVerdict.name());
+		details.put(GuardrailNounMetadata.JUDGE_ERROR_VERDICT_KEY, judgeErrorVerdict.name());
 		details.put("reason", "The judge evaluation failed; " + JUDGE_ERROR_VERDICT_KEY + " is " + judgeErrorVerdict);
 		if (this.defaults != null) {
 			details.put("judgeModelEngineId", this.defaults.judgeEngineId);
