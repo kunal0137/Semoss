@@ -350,7 +350,9 @@ public final class AutomationProjectService {
 			}
 			Object rawEngineId = config.get(AutomationConstants.CONFIG_ENGINE_ID);
 			if (!(rawEngineId instanceof String engineId) || engineId.isBlank()) {
-				if (typedNode == AutomationNodeType.AGENT_RUN) {
+				// An agent outside the platform runs on its own model
+				if (typedNode == AutomationNodeType.AGENT_RUN
+						&& !SecurityProjectUtils.isExternalAgent(AutomationRuntime.configuredAgentWorkspaceId(node))) {
 					String nodeId = (String) node.get(AutomationConstants.NODE_FIELD_ID);
 					throw new IllegalArgumentException("Automation agent node '" + nodeId
 							+ "' requires an execution model. Select an accessible MODEL engine before saving or running.");

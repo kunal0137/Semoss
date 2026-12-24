@@ -59,6 +59,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
@@ -309,9 +310,36 @@ public class AutomationProjectServiceUnitTests {
 		}
 	}
 
+	@Test
+	void onlyAnExternalAgentRunsWithoutAModel() {
+		User owner = user("owner");
+		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			security.when(() -> SecurityProjectUtils.userCanViewProject(owner, "agent-1")).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.getProjectTypeForId("agent-1"))
+					.thenReturn(IProject.PROJECT_TYPE.WORKSPACE.name());
+			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry("agent-1"))
+					.thenReturn(Map.of("is_active", true));
+
+			for (String agent : new String[] { null, "agent-1" }) {
+				IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+						() -> AutomationProjectService.validateDefinitionReferences(agentDefinition(agent, ""), owner));
+				assertTrue(error.getMessage().contains("requires an execution model"));
+			}
+
+			security.when(() -> SecurityProjectUtils.isExternalAgent("agent-1")).thenReturn(true);
+			AutomationProjectService.validateDefinitionReferences(agentDefinition("agent-1", ""), owner);
+		}
+	}
+
 	private static AutomationDefinitionValidator.ValidatedDefinition agentDefinition(String workspaceId) {
+		return agentDefinition(workspaceId, "engine-1");
+	}
+
+	private static AutomationDefinitionValidator.ValidatedDefinition agentDefinition(String workspaceId,
+			String engineId) {
 		Map<String, Object> config = new LinkedHashMap<>();
-		config.put(AutomationConstants.CONFIG_ENGINE_ID, "engine-1");
+		config.put(AutomationConstants.CONFIG_ENGINE_ID, engineId);
 		config.put(AutomationConstants.CONFIG_COMMAND, "Summarize");
 		if (workspaceId != null) {
 			config.put(AutomationConstants.CONFIG_WORKSPACE_ID, workspaceId);
