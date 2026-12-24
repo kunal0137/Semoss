@@ -186,7 +186,8 @@ class A2AProtocolsUnitTests {
 			assertEquals(A2AReply.State.COMPLETED, reply.state());
 		}
 		Taken request = taken.get(0);
-		assertEquals(protocol.version(), request.version());
+		// 0.3 had no header for the version, and some agents refuse one that names it
+		assertEquals(protocol.isLegacy() ? null : protocol.version(), request.version());
 		JSONObject params = request.json();
 		switch (protocol) {
 		case JSONRPC_1_0 -> assertEquals("SendMessage", params.getString("method"));
@@ -341,6 +342,16 @@ class A2AProtocolsUnitTests {
 		assertEquals(1, taken.size());
 		assertTrue(taken.get(0).path().contains("/tasks/") || taken.get(0).body().contains("ask"), taken.toString());
 		assertFalse(taken.get(0).body().contains("message"));
+	}
+
+	@Test
+	void anAgentThatAnswersWithOnlyTheMessageIsUnderstood() {
+		agent = request -> new Answer(404, "application/json", "\"Task 't 1' not found.\"");
+
+		assertEquals(Protocol.HTTP_JSON_1_0, ExternalAgents.test(direct(Protocol.HTTP_JSON_1_0)).protocol());
+
+		agent = request -> new Answer(404, "application/json", "\"Nothing here\"");
+		assertThrows(A2AException.class, () -> ExternalAgents.test(direct(Protocol.HTTP_JSON_1_0)));
 	}
 
 	@Test

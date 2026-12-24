@@ -59,6 +59,7 @@ import org.apache.hc.core5.util.Timeout;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import prerna.project.impl.ProjectExternalAgent;
 import prerna.project.impl.ProjectExternalAgent.AuthType;
@@ -402,7 +403,10 @@ final class A2AClient implements Closeable {
 		if (body != null) {
 			request.setEntity(new StringEntity(body.toString(), ContentType.APPLICATION_JSON));
 		}
-		request.setHeader(VERSION_HEADER, card.protocol().version());
+		if (!card.protocol().isLegacy()) {
+			// 0.3 had no such header, and agents of 1.0 take a request without it as 0.3
+			request.setHeader(VERSION_HEADER, card.protocol().version());
+		}
 		return request;
 	}
 
@@ -567,9 +571,14 @@ final class A2AClient implements Closeable {
 		JSONObject error = null;
 		if (body != null) {
 			try {
-				JSONObject answer = new JSONObject(body);
-				// 0.3 over HTTP+JSON has the message by itself
-				error = answer.optJSONObject("error") != null || !httpJson ? answer.optJSONObject("error") : answer;
+				Object answer = new JSONTokener(body).nextValue();
+				if (answer instanceof JSONObject holder) {
+					// 0.3 over HTTP+JSON has the message by itself
+					error = holder.optJSONObject("error") != null || !httpJson ? holder.optJSONObject("error") : holder;
+				} else if (httpJson && body.stripLeading().startsWith("\"")) {
+					// Some agents answer with nothing but the message
+					error = new JSONObject().put("message", answer);
+				}
 			} catch (JSONException e) {
 				// not an error of A2A
 			}
