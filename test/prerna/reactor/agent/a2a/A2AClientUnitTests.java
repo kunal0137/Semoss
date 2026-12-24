@@ -114,10 +114,10 @@ class A2AClientUnitTests {
 	@Test
 	void anOlderAgentIsNamedAsSuch() {
 		answer("/.well-known/agent-card.json", 200,
-				"{\"name\":\"Old\",\"url\":\"" + host + "\",\"protocolVersion\":\"0.3.0\"}");
+				"{\"name\":\"Old\",\"url\":\"" + host + "\",\"protocolVersion\":\"0.2.6\"}");
 
 		A2AException refused = assertThrows(A2AException.class, () -> readCard(none(host)));
-		assertTrue(refused.getMessage().contains("0.3.0"), refused.getMessage());
+		assertTrue(refused.getMessage().contains("0.2.6"), refused.getMessage());
 	}
 
 	@Test

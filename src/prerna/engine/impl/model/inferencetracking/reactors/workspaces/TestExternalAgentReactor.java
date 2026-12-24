@@ -48,9 +48,10 @@ import prerna.util.ValueUtils;
 public class TestExternalAgentReactor extends AbstractReactor {
 
 	public TestExternalAgentReactor() {
-		this.keysToGet = new String[] { ExternalAgentKeys.ADDRESS, ExternalAgentKeys.AUTH_TYPE,
-				ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN, ReactorKeysEnum.WORKSPACE_ID.getKey() };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { ExternalAgentKeys.ADDRESS, ExternalAgentKeys.PROTOCOL, ExternalAgentKeys.AUTH_TYPE,
+				ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN, ExternalAgentKeys.TOKEN_ADDRESS,
+				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE, ReactorKeysEnum.WORKSPACE_ID.getKey() };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -61,28 +62,24 @@ public class TestExternalAgentReactor extends AbstractReactor {
 		String workspaceId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.WORKSPACE_ID.getKey()));
 		Connection saved = workspaceId == null ? null
 				: ProjectExternalAgent.read(ExternalAgentKeys.requireOwned(user, workspaceId));
-		Connection connection = ProjectExternalAgent.resolve(saved, this.keyValue.get(ExternalAgentKeys.ADDRESS),
-				this.keyValue.get(ExternalAgentKeys.AUTH_TYPE), this.keyValue.get(ExternalAgentKeys.AUTH_HEADER),
-				this.keyValue.get(ExternalAgentKeys.AUTH_TOKEN));
+		Connection connection = ProjectExternalAgent.resolve(saved, ExternalAgentKeys.entered(this.keyValue));
 		if (saved == null) {
 			ExternalAgentKeys.requireUserCanAdd(user, connection.address());
 		} else {
 			ProjectExternalAgent.requireUserCanSet(user, connection.address(), saved.address());
 		}
-		return new NounMetadata(ExternalAgentKeys.describe(ExternalAgents.readCard(connection)), PixelDataType.MAP);
+		return new NounMetadata(ExternalAgentKeys.describe(ExternalAgents.test(connection)), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("""
-				Check that an agent outside the platform can be reached over A2A 1.0, and return what its card says. \
-				Nothing is saved and no message is sent to it.""")
-				.key(ExternalAgentKeys.ADDRESS, ExternalAgentKeys.ADDRESS_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_TYPE, ExternalAgentKeys.AUTH_TYPE_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_HEADER_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_TOKEN, ExternalAgentKeys.AUTH_TOKEN_DESCRIPTION)
+		ReactorDefinition definition = super.getReactorDefinition().description("""
+				Check that an agent outside the platform can be reached over A2A and takes the sign in, and return what \
+				its card says. Nothing is saved and no message is sent to it.""");
+		return ExternalAgentKeys.describe(definition, ExternalAgentKeys.AUTH_TOKEN_DESCRIPTION)
 				.key(ReactorKeysEnum.WORKSPACE_ID, "An external agent you own, to use its saved token when none is given")
 				.output(Map.class, """
-						The card's name, description, version, provider, skills, streaming and message_address""");
+						The card's name, description, version, provider, skills, streaming, protocol and message_address. \
+						The texts are empty for an agent called without a card""");
 	}
 }

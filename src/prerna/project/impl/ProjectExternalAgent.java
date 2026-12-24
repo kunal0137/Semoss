@@ -78,10 +78,6 @@ public final class ProjectExternalAgent {
 
 	private static final Logger classLogger = LogManager.getLogger(ProjectExternalAgent.class);
 
-	/** The smss keys of an external agent. */
-	private static final List<String> SMSS_KEYS = List.of(IProject.A2A_ENDPOINT, IProject.A2A_AUTH_TYPE,
-			IProject.A2A_AUTH_HEADER, IProject.A2A_AUTH_TOKEN);
-
 	/** What a header name may hold. */
 	private static final Pattern HEADER_NAME = Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}");
 
@@ -90,8 +86,98 @@ public final class ProjectExternalAgent {
 			"transfer-encoding", "connection", "accept", "accept-encoding", "expect", "te", "trailer", "upgrade",
 			"proxy-authorization", "a2a-version", "a2a-extensions");
 
-	/** The longest address, header and token kept. */
+	/** The longest of any value kept. */
 	private static final int MAX_VALUE_CHARS = 8000;
+
+	/**
+	 * What an agent speaks at an address: a version of A2A over a transport. The
+	 * constants are in the order they are chosen in when an agent offers several.
+	 */
+	public enum Protocol {
+		/** A2A 1.0 over JSON-RPC. */
+		JSONRPC_1_0("1.0", "JSONRPC"),
+		/** A2A 1.0 over plain HTTP requests with JSON. */
+		HTTP_JSON_1_0("1.0", "HTTP+JSON"),
+		/** A2A 0.3 over JSON-RPC. */
+		JSONRPC_0_3("0.3", "JSONRPC"),
+		/** A2A 0.3 over plain HTTP requests with JSON. */
+		HTTP_JSON_0_3("0.3", "HTTP+JSON");
+
+		private final String version;
+		private final String binding;
+
+		Protocol(String version, String binding) {
+			this.version = version;
+			this.binding = binding;
+		}
+
+		/** The A2A version, as the agents write it. */
+		public String version() {
+			return version;
+		}
+
+		/** Whether messages have the shapes A2A had before 1.0. */
+		public boolean isLegacy() {
+			return "0.3".equals(version);
+		}
+
+		/** Whether each call is a request of its own, and not JSON-RPC. */
+		public boolean isHttpJson() {
+			return "HTTP+JSON".equals(binding);
+		}
+
+		/** The value stored on the smss and used by the reactors, such as jsonrpc_1.0. */
+		public String value() {
+			return (isHttpJson() ? "http_json_" : "jsonrpc_") + version;
+		}
+
+		/** The name for messages, such as A2A 1.0 over JSON-RPC. */
+		public String label() {
+			return "A2A " + version + " over " + (isHttpJson() ? "HTTP+JSON" : "JSON-RPC");
+		}
+
+		/**
+		 * The protocol a value names.
+		 *
+		 * @param value one of the values, or card or blank for the one the agent's
+		 *              card names
+		 * @return the protocol, or null to read it from the card
+		 * @throws IllegalArgumentException for any other value
+		 */
+		public static Protocol of(String value) {
+			String name = ValueUtils.trimToNull(value);
+			if (name == null || CARD.equalsIgnoreCase(name)) {
+				return null;
+			}
+			for (Protocol protocol : values()) {
+				if (protocol.value().equalsIgnoreCase(name)) {
+					return protocol;
+				}
+			}
+			throw new IllegalArgumentException(
+					"The protocol must be card, jsonrpc_1.0, http_json_1.0, jsonrpc_0.3 or http_json_0.3");
+		}
+
+		/**
+		 * The protocol an agent's card names, or null for one that is not spoken here.
+		 *
+		 * @param version the A2A version, with or without a patch number
+		 * @param binding the transport, such as JSONRPC
+		 */
+		public static Protocol of(String version, String binding) {
+			for (Protocol protocol : values()) {
+				boolean sameVersion = protocol.isLegacy() ? version.equals("0.3") || version.startsWith("0.3.")
+						: version.equals("1") || version.startsWith("1.");
+				if (sameVersion && protocol.binding.equalsIgnoreCase(binding)) {
+					return protocol;
+				}
+			}
+			return null;
+		}
+	}
+
+	/** The value for a protocol that is read from the agent's card. */
+	public static final String CARD = "card";
 
 	/** How an external agent is signed in to. */
 	public enum AuthType {
@@ -100,7 +186,9 @@ public final class ProjectExternalAgent {
 		/** A token sent as {@code Authorization: Bearer}. */
 		BEARER,
 		/** A key sent in a header the agent names. */
-		API_KEY;
+		API_KEY,
+		/** Access tokens an OAuth client gets with its id and secret. */
+		OAUTH;
 
 		/** The value stored on the smss and used by the reactors. */
 		public String value() {
@@ -110,7 +198,7 @@ public final class ProjectExternalAgent {
 		/**
 		 * The type a value names.
 		 *
-		 * @param value none, bearer or api_key; blank is none
+		 * @param value none, bearer, api_key or oauth; blank is none
 		 * @return the type
 		 * @throws IllegalArgumentException for any other value
 		 */
@@ -124,7 +212,34 @@ public final class ProjectExternalAgent {
 					return type;
 				}
 			}
-			throw new IllegalArgumentException("The sign in must be none, bearer or api_key");
+			throw new IllegalArgumentException("The sign in must be none, bearer, api_key or oauth");
+		}
+	}
+
+	/**
+	 * The OAuth client an agent is signed in to with. Its secret is the
+	 * connection's token.
+	 *
+	 * @param tokenAddress where access tokens come from
+	 * @param clientId     the client's id
+	 * @param scope        the scope asked for, or null for none
+	 */
+	public record OAuthClient(String tokenAddress, String clientId, String scope) {
+
+		/**
+		 * Trims and checks the values.
+		 *
+		 * @throws IllegalArgumentException when the token address cannot be used, or a
+		 *                                  value is missing or too long
+		 */
+		public OAuthClient {
+			tokenAddress = ValueUtils.requireNonBlank(tokenAddress, "Enter the token address").trim();
+			requireUsable(tokenAddress, "The token address");
+			clientId = ValueUtils.requireNonBlank(clientId, "Enter the client ID").trim();
+			scope = ValueUtils.trimToNull(scope);
+			if (clientId.length() > MAX_VALUE_CHARS || (scope != null && scope.length() > MAX_VALUE_CHARS)) {
+				throw new IllegalArgumentException("The client ID or the scope is too long");
+			}
 		}
 	}
 
@@ -133,19 +248,24 @@ public final class ProjectExternalAgent {
 	 * and checked when the record is made. A sign in can be missing its token, as
 	 * after an import, since exports leave it out.
 	 *
-	 * @param address    the agent's address: the one its card is under, or the
-	 *                   address of the card itself
+	 * @param address    the agent's address. With a protocol it is the one messages
+	 *                   go to; without one it is the one the agent's card is under,
+	 *                   or the address of the card itself
+	 * @param protocol   what the agent speaks at the address, or null to read its
+	 *                   card
 	 * @param authType   how to sign in
 	 * @param authHeader the header an API key goes in, null for the other types
-	 * @param authToken  the token or key, or null
+	 * @param authToken  the token, the key or the OAuth client's secret, or null
+	 * @param oauth      the OAuth client, null for the other types
 	 */
-	public record Connection(String address, AuthType authType, String authHeader, String authToken) {
+	public record Connection(String address, Protocol protocol, AuthType authType, String authHeader, String authToken,
+			OAuthClient oauth) {
 
 		/**
 		 * Trims and checks the values.
 		 *
 		 * @throws IllegalArgumentException when the address or the header cannot be
-		 *                                  used, or a value is too long
+		 *                                  used, or a value is missing or too long
 		 */
 		public Connection {
 			address = ValueUtils.requireNonBlank(address, "Enter the agent's address").trim();
@@ -157,6 +277,16 @@ public final class ProjectExternalAgent {
 					&& (authToken.length() > MAX_VALUE_CHARS || authToken.chars().anyMatch(c -> c < 0x20 || c == 0x7F))) {
 				throw new IllegalArgumentException("The token is too long or holds characters a header cannot carry");
 			}
+			if (authType != AuthType.OAUTH) {
+				oauth = null;
+			} else if (oauth == null) {
+				throw new IllegalArgumentException("Enter the token address and the client ID");
+			}
+		}
+
+		/** A connection to an agent whose card is read, without an OAuth client. */
+		public Connection(String address, AuthType authType, String authHeader, String authToken) {
+			this(address, null, authType, authHeader, authToken, null);
 		}
 
 		/** Whether the agent needs a token and none is saved. */
@@ -164,11 +294,29 @@ public final class ProjectExternalAgent {
 			return authType != AuthType.NONE && authToken == null;
 		}
 
+		/** The same connection with another token. */
+		private Connection withToken(String token) {
+			return new Connection(address, protocol, authType, authHeader, token, oauth);
+		}
+
+		/**
+		 * Whether a token entered for another connection is for this one too: it goes
+		 * to the same agent in the same way, and an OAuth secret to the same token
+		 * address for the same client.
+		 */
+		private boolean takesTokenOf(Connection other) {
+			return address.equals(other.address) && authType == other.authType
+					&& Objects.equals(authHeader, other.authHeader)
+					&& (oauth == null || (oauth.tokenAddress().equals(other.oauth.tokenAddress())
+							&& oauth.clientId().equals(other.oauth.clientId())));
+		}
+
 		/** The connection for logs, with the token masked. */
 		@Override
 		public String toString() {
-			return "Connection[address=" + address + ", authType=" + authType + ", authHeader=" + authHeader
-					+ ", authToken=" + (authToken == null ? null : Constants.SENSITIVE_INFO_MASK) + "]";
+			return "Connection[address=" + address + ", protocol=" + protocol + ", authType=" + authType
+					+ ", authHeader=" + authHeader + ", authToken="
+					+ (authToken == null ? null : Constants.SENSITIVE_INFO_MASK) + ", oauth=" + oauth + "]";
 		}
 
 		private static String requireHeader(String header) {
@@ -197,23 +345,28 @@ public final class ProjectExternalAgent {
 	 * @throws IllegalArgumentException when the address cannot be used
 	 */
 	public static URI requireUsableAddress(String address) {
+		return requireUsable(address, "The agent's address");
+	}
+
+	/** Checks an address a person entered; what says which one, for the errors. */
+	private static URI requireUsable(String address, String what) {
 		URI uri;
 		try {
 			uri = new URI(address);
 		} catch (URISyntaxException e) {
-			throw new IllegalArgumentException("The agent's address is not a valid url");
+			throw new IllegalArgumentException(what + " is not a valid url");
 		}
 		boolean https = "https".equalsIgnoreCase(uri.getScheme());
 		if ((!https && !"http".equalsIgnoreCase(uri.getScheme())) || ValueUtils.isBlank(uri.getHost())
 				|| address.length() > MAX_VALUE_CHARS) {
-			throw new IllegalArgumentException("The agent's address must be a full url, such as https://agent.example.com");
+			throw new IllegalArgumentException(what + " must be a full url, such as https://agent.example.com");
 		}
 		if (!https && !UrlAccessRules.isPrivateAgentHost(uri.getHost())) {
-			throw new IllegalArgumentException("The agent's address must start with https://");
+			throw new IllegalArgumentException(what + " must start with https://");
 		}
 		if (uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
 			throw new IllegalArgumentException(
-					"The agent's address cannot hold a user, a query or a fragment. Put keys in the sign in instead");
+					what + " cannot hold a user, a query or a fragment. Put keys in the sign in instead");
 		}
 		return uri;
 	}
@@ -235,8 +388,12 @@ public final class ProjectExternalAgent {
 		if (address == null) {
 			return null;
 		}
-		return new Connection(address, AuthType.of(smss.getProperty(IProject.A2A_AUTH_TYPE)),
-				smss.getProperty(IProject.A2A_AUTH_HEADER), smss.getProperty(IProject.A2A_AUTH_TOKEN));
+		AuthType authType = AuthType.of(smss.getProperty(IProject.A2A_AUTH_TYPE));
+		OAuthClient oauth = authType != AuthType.OAUTH ? null
+				: new OAuthClient(smss.getProperty(IProject.A2A_OAUTH_ENDPOINT),
+						smss.getProperty(IProject.A2A_OAUTH_CLIENT), smss.getProperty(IProject.A2A_OAUTH_SCOPE));
+		return new Connection(address, Protocol.of(smss.getProperty(IProject.A2A_PROTOCOL)), authType,
+				smss.getProperty(IProject.A2A_AUTH_HEADER), smss.getProperty(IProject.A2A_AUTH_TOKEN), oauth);
 	}
 
 	/**
@@ -245,31 +402,26 @@ public final class ProjectExternalAgent {
 	 * way to sign in are still the ones it was saved for. A token is never carried
 	 * to another address.
 	 *
-	 * @param saved      the project's connection now, or null for a new agent
-	 * @param address    the address entered
-	 * @param authType   the sign in entered
-	 * @param authHeader the header entered
-	 * @param authToken  the token entered, its mask, or null
+	 * @param saved   the project's connection now, or null for a new agent
+	 * @param entered the connection entered, whose token can be its mask or null
 	 * @return the connection
-	 * @throws IllegalArgumentException when a value cannot be used, or the sign in
-	 *                                  needs a token and there is none to use
+	 * @throws IllegalArgumentException when the sign in needs a token and there is
+	 *                                  none to use
 	 */
-	public static Connection resolve(Connection saved, String address, String authType, String authHeader,
-			String authToken) {
-		String entered = ValueUtils.trimToNull(authToken);
-		if (Constants.SENSITIVE_INFO_MASK.equals(entered)) {
-			entered = null;
-		}
-		Connection connection = new Connection(address, AuthType.of(authType), authHeader, entered);
+	public static Connection resolve(Connection saved, Connection entered) {
+		Connection connection = Constants.SENSITIVE_INFO_MASK.equals(entered.authToken()) ? entered.withToken(null)
+				: entered;
 		if (!connection.isMissingToken()) {
 			return connection;
 		}
-		if (saved != null && !saved.isMissingToken() && saved.address().equals(connection.address())
-				&& saved.authType() == connection.authType()
-				&& Objects.equals(saved.authHeader(), connection.authHeader())) {
-			return saved;
+		if (saved != null && !saved.isMissingToken() && connection.takesTokenOf(saved)) {
+			return connection.withToken(saved.authToken());
 		}
-		String what = connection.authType() == AuthType.API_KEY ? "API key" : "token";
+		String what = switch (connection.authType()) {
+		case API_KEY -> "API key";
+		case OAUTH -> "client secret";
+		default -> "token";
+		};
 		throw new IllegalArgumentException(saved != null && !saved.isMissingToken()
 				? "Enter the " + what + " again, because the address or the sign in changed"
 				: "Enter the " + what);
@@ -333,7 +485,7 @@ public final class ProjectExternalAgent {
 	 */
 	public static void requireSmssKeepsConnection(IProject project, Properties newSmss) throws IllegalAccessException {
 		Properties currentSmss = project.getSmssProp();
-		for (String key : SMSS_KEYS) {
+		for (String key : IProject.A2A_SETTINGS) {
 			String current = currentSmss == null ? null : ValueUtils.trimToNull(currentSmss.getProperty(key));
 			if (!Objects.equals(current, ValueUtils.trimToNull(newSmss.getProperty(key)))) {
 				throw new IllegalAccessException(
@@ -354,9 +506,14 @@ public final class ProjectExternalAgent {
 	public static void save(IProject project, Connection connection) {
 		Map<String, String> values = new LinkedHashMap<>();
 		values.put(IProject.A2A_ENDPOINT, connection.address());
+		values.put(IProject.A2A_PROTOCOL, connection.protocol() == null ? "" : connection.protocol().value());
 		values.put(IProject.A2A_AUTH_TYPE, connection.authType().value());
 		values.put(IProject.A2A_AUTH_HEADER, Objects.requireNonNullElse(connection.authHeader(), ""));
 		values.put(IProject.A2A_AUTH_TOKEN, Objects.requireNonNullElse(connection.authToken(), ""));
+		OAuthClient oauth = connection.oauth();
+		values.put(IProject.A2A_OAUTH_ENDPOINT, oauth == null ? "" : oauth.tokenAddress());
+		values.put(IProject.A2A_OAUTH_CLIENT, oauth == null ? "" : oauth.clientId());
+		values.put(IProject.A2A_OAUTH_SCOPE, oauth == null || oauth.scope() == null ? "" : oauth.scope());
 
 		String projectId = project.getProjectId();
 		try {

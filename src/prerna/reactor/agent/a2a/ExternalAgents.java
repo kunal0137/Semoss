@@ -79,17 +79,19 @@ public final class ExternalAgents {
 	}
 
 	/**
-	 * Reads the card of the agent a connection leads to, which shows that it can be
-	 * reached and spoken to.
+	 * Reads the card of the agent a connection leads to and checks the sign in, which
+	 * shows that it can be reached and spoken to. No message is sent to it.
 	 *
 	 * @param connection where the agent is and how to sign in
-	 * @return its card
+	 * @return its card, or what the connection says when the agent has none
 	 * @throws A2AException             when the agent cannot be reached or used
 	 * @throws IllegalArgumentException when its address is not allowed
 	 */
-	public static A2AAgentCard readCard(Connection connection) {
+	public static A2AAgentCard test(Connection connection) {
 		try (A2AClient client = new A2AClient(connection, CARD_TIMEOUT)) {
-			return client.readCard();
+			A2AAgentCard card = client.readCard();
+			client.check(card);
+			return card;
 		} catch (IOException e) {
 			throw new A2AException("The connection to the agent could not be closed", e);
 		}

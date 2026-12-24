@@ -35,20 +35,28 @@ public final class A2AException extends RuntimeException {
 
 	private static final long serialVersionUID = 1L;
 
-	/** The code of an error that is not a JSON-RPC one. */
-	private static final int NO_CODE = 0;
+	/** The code of an error the agent did not answer with itself. */
+	static final int NO_CODE = 0;
 
 	/** The agent does not know the task, or it is gone. */
-	private static final int TASK_NOT_FOUND = -32001;
+	static final int TASK_NOT_FOUND = -32001;
 	/** The agent does not do this, such as a message to a task that ended. */
-	private static final int UNSUPPORTED_OPERATION = -32004;
+	static final int UNSUPPORTED_OPERATION = -32004;
 	/** The agent refused the values sent. */
-	private static final int INVALID_PARAMS = -32602;
+	static final int INVALID_PARAMS = -32602;
+	/** The agent does not know the call. */
+	static final int METHOD_NOT_FOUND = -32601;
+	/** The agent does not take the request as one. */
+	private static final int INVALID_REQUEST = -32600;
+	/** The agent does not speak the A2A version of the call. */
+	static final int VERSION_NOT_SUPPORTED = -32009;
+	/** The agent did not take the sign in: the HTTP status, as A2A has no code for it. */
+	static final int SIGN_IN_REFUSED = 401;
 
-	/** The JSON-RPC error code, or {@link #NO_CODE}. */
+	/** The A2A error code, the same for each transport, or {@link #NO_CODE}. */
 	private final int code;
 
-	/** An error that did not come from the agent as a JSON-RPC error. */
+	/** An error the agent did not answer with itself. */
 	public A2AException(String message) {
 		this(message, NO_CODE, null);
 	}
@@ -70,5 +78,25 @@ public final class A2AException extends RuntimeException {
 	 */
 	boolean refusesTheConversation() {
 		return code == TASK_NOT_FOUND || code == UNSUPPORTED_OPERATION || code == INVALID_PARAMS;
+	}
+
+	/** Whether the agent refused what a message holds, before doing any work. */
+	boolean refusesTheValues() {
+		return code == INVALID_PARAMS;
+	}
+
+	/** Whether the agent did not take the sign in. */
+	boolean refusesTheSignIn() {
+		return code == SIGN_IN_REFUSED;
+	}
+
+	/** Whether the agent does not speak the version and transport of the call. */
+	boolean refusesTheProtocol() {
+		return code == METHOD_NOT_FOUND || code == INVALID_REQUEST || code == VERSION_NOT_SUPPORTED;
+	}
+
+	/** Whether the agent answered in the version and transport of the call. */
+	boolean isAnswer() {
+		return code != NO_CODE && !refusesTheSignIn() && !refusesTheProtocol();
 	}
 }

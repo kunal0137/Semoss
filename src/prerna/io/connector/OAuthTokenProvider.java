@@ -291,19 +291,35 @@ public class OAuthTokenProvider {
 	 * @return the body of the response
 	 */
 	private String sendTokenRequest(Map<String, String> tokenForm) {
-		String body = tokenForm.entrySet().stream()
+		String form = tokenForm.entrySet().stream()
 				.map(field -> URLEncoder.encode(field.getKey(), StandardCharsets.UTF_8) + "="
 						+ URLEncoder.encode(field.getValue(), StandardCharsets.UTF_8))
 				.collect(Collectors.joining("&"));
 		try {
-			// the system client checks the server's certificate before it sends the
-			// credentials
-			return HttpHelperUtility.postRequestBytesBody(
-					HttpHelperUtility.getSystemClient(null, null, null, null, REQUEST_TIMEOUT), this.tokenEndpoint,
-					this.headers, body.getBytes(StandardCharsets.UTF_8), FORM_CONTENT_TYPE);
+			return post(this.tokenEndpoint, this.headers, form.getBytes(StandardCharsets.UTF_8), FORM_CONTENT_TYPE);
 		} catch (IllegalArgumentException e) {
 			throw new IllegalArgumentException("Could not get an access token. " + e.getMessage(), e);
 		}
+	}
+
+	/**
+	 * Posts a token request. A provider whose token endpoint needs other checks
+	 * than the platform's own connections sends it its own way.
+	 *
+	 * @param url         the token endpoint
+	 * @param headers     the headers of the request
+	 * @param form        the encoded form
+	 * @param contentType the form's content type
+	 * @return the body of the response
+	 * @throws IllegalArgumentException when the token endpoint cannot be reached or
+	 *                                  answers with a status outside 200 to 299
+	 */
+	protected String post(String url, Map<String, String> headers, byte[] form, ContentType contentType) {
+		// the system client checks the server's certificate before it sends the
+		// credentials
+		return HttpHelperUtility.postRequestBytesBody(
+				HttpHelperUtility.getSystemClient(null, null, null, null, REQUEST_TIMEOUT), url, headers, form,
+				contentType);
 	}
 
 	/**

@@ -62,6 +62,6 @@ public class GetExternalAgentReactor extends AbstractReactor {
 		return super.getReactorDefinition()
 				.description("Get the address and sign in of an external agent. The user must be able to edit it.")
 				.key(ReactorKeysEnum.WORKSPACE_ID, "The external agent")
-				.output(Map.class, "Its workspace_id, address, auth_type, auth_header, and auth_token as a mask");
+				.output(Map.class, ExternalAgentKeys.OUTPUT_DESCRIPTION);
 	}
 }

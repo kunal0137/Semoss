@@ -48,8 +48,10 @@ public class SetExternalAgentReactor extends AbstractReactor {
 
 	public SetExternalAgentReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.WORKSPACE_ID.getKey(), ExternalAgentKeys.ADDRESS,
-				ExternalAgentKeys.AUTH_TYPE, ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN };
-		this.keyRequired = new int[] { 1, 1, 0, 0, 0 };
+				ExternalAgentKeys.PROTOCOL, ExternalAgentKeys.AUTH_TYPE,
+				ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_TOKEN, ExternalAgentKeys.TOKEN_ADDRESS,
+				ExternalAgentKeys.CLIENT_ID, ExternalAgentKeys.SCOPE };
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -59,29 +61,24 @@ public class SetExternalAgentReactor extends AbstractReactor {
 		String workspaceId = this.keyValue.get(ReactorKeysEnum.WORKSPACE_ID.getKey());
 		IProject project = ExternalAgentKeys.requireOwned(user, workspaceId);
 		Connection saved = ProjectExternalAgent.read(project);
-		Connection connection = ProjectExternalAgent.resolve(saved, this.keyValue.get(ExternalAgentKeys.ADDRESS),
-				this.keyValue.get(ExternalAgentKeys.AUTH_TYPE), this.keyValue.get(ExternalAgentKeys.AUTH_HEADER),
-				this.keyValue.get(ExternalAgentKeys.AUTH_TOKEN));
+		Connection connection = ProjectExternalAgent.resolve(saved, ExternalAgentKeys.entered(this.keyValue));
 		ProjectExternalAgent.requireUserCanSet(user, connection.address(), saved == null ? null : saved.address());
 		// A connection that does not work is not saved over one that may
-		ExternalAgents.readCard(connection);
+		ExternalAgents.test(connection);
 		ProjectExternalAgent.save(project, connection);
 		return new NounMetadata(ExternalAgentKeys.describe(workspaceId, connection), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("""
+		ReactorDefinition definition = super.getReactorDefinition().description("""
 				Change the address and sign in of an external agent, after checking that the agent answers there. The \
 				user must own the agent. When only admins can connect external agents \
 				(ADMIN_ONLY_WORKSPACE_EXTERNAL_AGENT), another owner can change the sign in but not the address.""")
-				.key(ReactorKeysEnum.WORKSPACE_ID, "The external agent")
-				.key(ExternalAgentKeys.ADDRESS, ExternalAgentKeys.ADDRESS_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_TYPE, ExternalAgentKeys.AUTH_TYPE_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_HEADER, ExternalAgentKeys.AUTH_HEADER_DESCRIPTION)
-				.key(ExternalAgentKeys.AUTH_TOKEN, """
-						The bearer token or API key. Leave it out, or send the mask GetExternalAgent returns, to keep the \
-						saved one; a new address or way to sign in needs it again.""")
-				.output(Map.class, "The saved workspace_id, address, auth_type, auth_header, and auth_token as a mask");
+				.key(ReactorKeysEnum.WORKSPACE_ID, "The external agent");
+		return ExternalAgentKeys.describe(definition, """
+				The bearer token, the API key, or the OAuth client's secret. Leave it out, or send the mask \
+				GetExternalAgent returns, to keep the saved one; a new address, way to sign in, token address or \
+				client needs it again.""").output(Map.class, ExternalAgentKeys.OUTPUT_DESCRIPTION);
 	}
 }

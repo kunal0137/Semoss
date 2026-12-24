@@ -29,12 +29,15 @@ package prerna.reactor.agent.a2a;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.project.impl.ProjectExternalAgent.Protocol;
 import prerna.util.ValueUtils;
 
 /**
@@ -46,37 +49,60 @@ import prerna.util.ValueUtils;
  * @param version     its own version, or null
  * @param provider    who runs it, or null
  * @param skills      the names of its skills
- * @param url         where its JSON-RPC messages go
+ * @param url         where its messages go
+ * @param protocol    what it speaks there
  * @param tenant      the tenant to name in each call, or null
  * @param streaming   whether it can send its reply as it writes it
  */
 public record A2AAgentCard(String name, String description, String version, String provider, List<String> skills,
-		URI url, String tenant, boolean streaming) {
+		URI url, Protocol protocol, String tenant, boolean streaming) {
 
-	/** The protocol binding this platform speaks. */
-	private static final String JSON_RPC = "JSONRPC";
+	/** The transport of a card before 1.0 that names none. */
+	private static final String DEFAULT_TRANSPORT = "JSONRPC";
 	/** The most skills kept from a card. */
 	private static final int MAX_SKILLS = 50;
 	/** The most characters kept from each text of a card. */
 	private static final int MAX_TEXT_CHARS = 2000;
 
+	/** One way a card offers to call the agent; protocol is null for one not spoken here. */
+	private record Offer(String url, String version, String binding, String tenant, Protocol protocol) {
+	}
+
 	/**
-	 * Reads a card.
+	 * An agent whose card is not read, called at the address a person entered. It is
+	 * asked for its reply instead of sent a stream, since nothing says it can stream.
+	 *
+	 * @param url      where its messages go
+	 * @param protocol what it speaks there
+	 */
+	static A2AAgentCard direct(URI url, Protocol protocol) {
+		return new A2AAgentCard("", null, null, null, List.of(), url, protocol, null, false);
+	}
+
+	/**
+	 * Reads a card of A2A 1.0 or 0.3. When it offers several ways to call the agent,
+	 * the first of {@link Protocol} is taken: 1.0 before 0.3, and JSON-RPC before
+	 * HTTP+JSON.
 	 *
 	 * @param card    the card's JSON
 	 * @param cardUrl where the card was read, which a relative url is under
 	 * @return the card
-	 * @throws A2AException when the card is not one of an A2A 1.0 agent that takes
-	 *                      JSON-RPC messages
+	 * @throws A2AException when it is not a card, or offers nothing spoken here
 	 */
 	static A2AAgentCard parse(JSONObject card, URI cardUrl) {
-		JSONObject target = jsonRpcInterface(card);
+		List<Offer> offers = offers(card);
+		Offer target = null;
+		for (Offer offer : offers) {
+			if (offer.protocol() != null && (target == null || offer.protocol().compareTo(target.protocol()) < 0)) {
+				target = offer;
+			}
+		}
 		if (target == null) {
-			throw new A2AException(unsupportedReason(card));
+			throw new A2AException(unsupportedReason(offers));
 		}
 		URI url;
 		try {
-			url = cardUrl.resolve(target.optString("url").trim());
+			url = cardUrl.resolve(target.url());
 		} catch (IllegalArgumentException e) {
 			throw new A2AException("The agent's card holds an address that is not a valid url", e);
 		}
@@ -85,57 +111,70 @@ public record A2AAgentCard(String name, String description, String version, Stri
 		String name = text(card, "name");
 		return new A2AAgentCard(name == null ? "External agent" : name, text(card, "description"),
 				text(card, "version"), provider == null ? null : text(provider, "organization"), skillNames(card), url,
-				text(target, "tenant"), capabilities != null && capabilities.optBoolean("streaming", false));
+				target.protocol(), target.tenant(), capabilities != null && capabilities.optBoolean("streaming", false));
 	}
 
-	/** The first A2A 1.x JSON-RPC interface of a card, in its order, or null. */
-	private static JSONObject jsonRpcInterface(JSONObject card) {
-		JSONArray interfaces = card.optJSONArray("supportedInterfaces");
-		for (int i = 0; interfaces != null && i < interfaces.length(); i++) {
-			JSONObject candidate = interfaces.optJSONObject(i);
-			if (candidate != null && JSON_RPC.equalsIgnoreCase(candidate.optString("protocolBinding").trim())
-					&& isVersionOne(candidate.optString("protocolVersion").trim())
-					&& !candidate.optString("url").isBlank()) {
-				return candidate;
+	/**
+	 * The ways a card offers to call the agent. 1.0 lists them; 0.3 has a main url
+	 * with its transport, and more beside it. A card can have both, for callers of
+	 * either version.
+	 */
+	private static List<Offer> offers(JSONObject card) {
+		List<Offer> offers = new ArrayList<>();
+		for (JSONObject offer : objects(card, "supportedInterfaces")) {
+			addOffer(offers, offer, text(offer, "protocolVersion"), text(offer, "protocolBinding"));
+		}
+		String version = text(card, "protocolVersion");
+		String transport = text(card, "preferredTransport");
+		addOffer(offers, card, version, transport == null ? DEFAULT_TRANSPORT : transport);
+		for (JSONObject offer : objects(card, "additionalInterfaces")) {
+			addOffer(offers, offer, version, text(offer, "transport"));
+		}
+		return offers;
+	}
+
+	private static void addOffer(List<Offer> offers, JSONObject holder, String version, String binding) {
+		String url = text(holder, "url");
+		if (url != null) {
+			Protocol protocol = version == null || binding == null ? null : Protocol.of(version, binding);
+			offers.add(new Offer(url, version, binding, text(holder, "tenant"), protocol));
+		}
+	}
+
+	private static List<JSONObject> objects(JSONObject card, String key) {
+		List<JSONObject> objects = new ArrayList<>();
+		JSONArray array = card.optJSONArray(key);
+		for (int i = 0; array != null && i < array.length(); i++) {
+			if (array.optJSONObject(i) != null) {
+				objects.add(array.getJSONObject(i));
 			}
 		}
-		return null;
-	}
-
-	private static boolean isVersionOne(String version) {
-		return version.equals("1") || version.startsWith("1.");
+		return objects;
 	}
 
 	/** Why a card cannot be used, for the person connecting the agent. */
-	private static String unsupportedReason(JSONObject card) {
-		JSONArray interfaces = card.optJSONArray("supportedInterfaces");
-		// Cards before 1.0 have one url and the version beside it
-		if (interfaces == null || interfaces.isEmpty()) {
-			String version = text(card, "protocolVersion");
-			return card.has("url") || version != null
-					? "This agent uses an older A2A version" + (version == null ? "" : " (" + version + ")")
-							+ ". Only A2A 1.0 can be connected for now"
-					: "This is not the card of an A2A agent";
+	private static String unsupportedReason(List<Offer> offers) {
+		if (offers.isEmpty()) {
+			return "This is not the card of an A2A agent";
 		}
-		List<String> offered = new ArrayList<>();
-		for (int i = 0; i < interfaces.length(); i++) {
-			JSONObject candidate = interfaces.optJSONObject(i);
-			if (candidate != null) {
-				offered.add(StringUtils.abbreviate(candidate.optString("protocolBinding", "?") + " "
-						+ candidate.optString("protocolVersion", "?"), 60));
-			}
+		if (offers.stream().allMatch(offer -> offer.version() == null)) {
+			return "The agent's card does not say which A2A version it uses. Enter the address its messages go to, "
+					+ "and choose the version and transport";
+		}
+		Set<String> offered = new LinkedHashSet<>();
+		for (Offer offer : offers) {
+			offered.add(StringUtils.abbreviate("A2A " + (offer.version() == null ? "?" : offer.version()) + " over "
+					+ (offer.binding() == null ? "?" : offer.binding()), 60));
 		}
 		return "This agent takes " + String.join(", ", offered)
-				+ ". Only A2A 1.0 over JSON-RPC can be connected for now";
+				+ ". Only A2A 1.0 and 0.3 over JSON-RPC or HTTP+JSON can be connected";
 	}
 
 	private static List<String> skillNames(JSONObject card) {
 		List<String> names = new ArrayList<>();
-		JSONArray skills = card.optJSONArray("skills");
-		for (int i = 0; skills != null && i < skills.length() && names.size() < MAX_SKILLS; i++) {
-			JSONObject skill = skills.optJSONObject(i);
-			String name = skill == null ? null : text(skill, "name");
-			if (name != null) {
+		for (JSONObject skill : objects(card, "skills")) {
+			String name = text(skill, "name");
+			if (name != null && names.size() < MAX_SKILLS) {
 				names.add(name);
 			}
 		}

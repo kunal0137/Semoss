@@ -39,8 +39,12 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectExternalAgent;
+import prerna.project.impl.ProjectExternalAgent.AuthType;
 import prerna.project.impl.ProjectExternalAgent.Connection;
+import prerna.project.impl.ProjectExternalAgent.OAuthClient;
+import prerna.project.impl.ProjectExternalAgent.Protocol;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.a2a.A2AAgentCard;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -53,21 +57,67 @@ final class ExternalAgentKeys {
 
 	/** The agent's address. */
 	static final String ADDRESS = "address";
+	/** What the agent speaks at the address. */
+	static final String PROTOCOL = "protocol";
 	/** How to sign in to the agent. */
 	static final String AUTH_TYPE = "authType";
 	/** The header an API key goes in. */
 	static final String AUTH_HEADER = "authHeader";
-	/** The token or API key. */
+	/** The token, the API key or the OAuth client's secret. */
 	static final String AUTH_TOKEN = "authToken";
+	/** Where an OAuth client gets its access tokens. */
+	static final String TOKEN_ADDRESS = "tokenAddress";
+	/** The OAuth client's id. */
+	static final String CLIENT_ID = "clientId";
+	/** The scope the OAuth client asks for. */
+	static final String SCOPE = "scope";
 
-	static final String ADDRESS_DESCRIPTION = """
+	private static final String ADDRESS_DESCRIPTION = """
 			The agent's https address: the one its A2A card is under, the address of the card itself, or the \
-			one its messages go to""";
-	static final String AUTH_TYPE_DESCRIPTION = "How to sign in to the agent: none, bearer or api_key. Defaults to none.";
-	static final String AUTH_HEADER_DESCRIPTION = "The name of the header the API key goes in, for api_key";
-	static final String AUTH_TOKEN_DESCRIPTION = "The bearer token or API key. It is never returned.";
+			one its messages go to. With a protocol other than card it must be the one its messages go to.""";
+	static final String AUTH_TOKEN_DESCRIPTION = """
+			The bearer token, the API key, or the OAuth client's secret. It is never returned.""";
+	private static final String PROTOCOL_DESCRIPTION = """
+			What the agent speaks at the address: card to read it from the agent's card, or jsonrpc_1.0, \
+			http_json_1.0, jsonrpc_0.3 or http_json_0.3 for an agent whose card cannot be read. Defaults to card.""";
+
+	static final String OUTPUT_DESCRIPTION = """
+			The agent's workspace_id, address, protocol, auth_type, auth_header, auth_token as a mask, \
+			token_address, client_id and scope""";
 
 	private ExternalAgentKeys() {
+	}
+
+	/**
+	 * Describes the keys of a connection.
+	 *
+	 * @param definition       the definition of a reactor that takes them
+	 * @param tokenDescription what the reactor does with the token
+	 * @return the definition
+	 */
+	static ReactorDefinition describe(ReactorDefinition definition, String tokenDescription) {
+		return definition.key(ADDRESS, ADDRESS_DESCRIPTION).key(PROTOCOL, PROTOCOL_DESCRIPTION)
+				.key(AUTH_TYPE, """
+						How to sign in to the agent: none, bearer, api_key, or oauth for access tokens an OAuth client \
+						gets with the client credentials grant. Defaults to none.""")
+				.key(AUTH_HEADER, "The name of the header the API key goes in, for api_key")
+				.key(AUTH_TOKEN, tokenDescription)
+				.key(TOKEN_ADDRESS, "The https address access tokens come from, for oauth")
+				.key(CLIENT_ID, "The OAuth client's id, for oauth").key(SCOPE, "The scope to ask for, for oauth");
+	}
+
+	/**
+	 * The connection a person entered.
+	 *
+	 * @param keyValue the reactor's values
+	 * @throws IllegalArgumentException when a value cannot be used
+	 */
+	static Connection entered(Map<String, String> keyValue) {
+		AuthType authType = AuthType.of(keyValue.get(AUTH_TYPE));
+		OAuthClient oauth = authType != AuthType.OAUTH ? null
+				: new OAuthClient(keyValue.get(TOKEN_ADDRESS), keyValue.get(CLIENT_ID), keyValue.get(SCOPE));
+		return new Connection(keyValue.get(ADDRESS), Protocol.of(keyValue.get(PROTOCOL)), authType,
+				keyValue.get(AUTH_HEADER), keyValue.get(AUTH_TOKEN), oauth);
 	}
 
 	/**
@@ -120,10 +170,19 @@ final class ExternalAgentKeys {
 		Map<String, Object> map = new LinkedHashMap<>();
 		map.put("workspace_id", workspaceId);
 		map.put("address", connection == null ? "" : connection.address());
+		map.put("protocol", connection == null ? ProjectExternalAgent.CARD : describe(connection.protocol()));
 		map.put("auth_type", connection == null ? "none" : connection.authType().value());
 		map.put("auth_header", connection == null ? "" : ValueUtils.trimToEmpty(connection.authHeader()));
 		map.put("auth_token", connection == null || connection.authToken() == null ? "" : Constants.SENSITIVE_INFO_MASK);
+		OAuthClient oauth = connection == null ? null : connection.oauth();
+		map.put("token_address", oauth == null ? "" : oauth.tokenAddress());
+		map.put("client_id", oauth == null ? "" : oauth.clientId());
+		map.put("scope", oauth == null ? "" : ValueUtils.trimToEmpty(oauth.scope()));
 		return map;
+	}
+
+	private static String describe(Protocol protocol) {
+		return protocol == null ? ProjectExternalAgent.CARD : protocol.value();
 	}
 
 	/** What an agent's card says, for the person connecting it. */
@@ -135,6 +194,7 @@ final class ExternalAgentKeys {
 		map.put("provider", ValueUtils.trimToEmpty(card.provider()));
 		map.put("skills", card.skills());
 		map.put("streaming", card.streaming());
+		map.put("protocol", card.protocol().value());
 		map.put("message_address", card.url().toString());
 		return map;
 	}

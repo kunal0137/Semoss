@@ -55,7 +55,7 @@ import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.util.Utility;
 
 /**
- * Passes a chat to an agent that runs outside the platform, over A2A 1.0. The
+ * Passes a chat to an agent that runs outside the platform, over A2A. The
  * agent keeps its own model, tools and steps; this harness sends it the person's
  * message, shows its reply as it comes, and saves both in the room.
  * <p>

@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.project.api;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeSet;
@@ -79,12 +80,23 @@ public interface IProject extends IEngine, IMCP {
 
 	/** The address of the external agent a WORKSPACE project stands for. */
 	String A2A_ENDPOINT = "A2A_ENDPOINT";
-	/** How the external agent is signed in to: none, bearer or api_key. */
+	/** The A2A version and transport of that address, blank to read them from the agent's card. */
+	String A2A_PROTOCOL = "A2A_PROTOCOL";
+	/** How the external agent is signed in to: none, bearer, api_key or oauth. */
 	String A2A_AUTH_TYPE = "A2A_AUTH_TYPE";
 	/** The header an external agent's API key is sent in. */
 	String A2A_AUTH_HEADER = "A2A_AUTH_HEADER";
-	/** The bearer token or API key sent to an external agent. */
+	/** The bearer token or API key sent to an external agent, or the secret of its OAuth client. */
 	String A2A_AUTH_TOKEN = "A2A_AUTH_TOKEN";
+	/** The address OAuth access tokens for an external agent come from. */
+	String A2A_OAUTH_ENDPOINT = "A2A_OAUTH_ENDPOINT";
+	/** The id of the OAuth client an external agent is signed in to with. */
+	String A2A_OAUTH_CLIENT = "A2A_OAUTH_CLIENT";
+	/** The scope asked for with it, blank for none. */
+	String A2A_OAUTH_SCOPE = "A2A_OAUTH_SCOPE";
+	/** Every setting of an external agent. */
+	List<String> A2A_SETTINGS = List.of(A2A_ENDPOINT, A2A_PROTOCOL, A2A_AUTH_TYPE, A2A_AUTH_HEADER, A2A_AUTH_TOKEN,
+			A2A_OAUTH_ENDPOINT, A2A_OAUTH_CLIENT, A2A_OAUTH_SCOPE);
 
 	String BLOCK_FILE_NAME = "blocks.json";
 
@@ -535,7 +547,7 @@ public interface IProject extends IEngine, IMCP {
 		if (smssProp == null) {
 			return externalAgent;
 		}
-		for (String key : new String[] { A2A_ENDPOINT, A2A_AUTH_TYPE, A2A_AUTH_HEADER, A2A_AUTH_TOKEN }) {
+		for (String key : A2A_SETTINGS) {
 			String value = smssProp.getProperty(key);
 			if (value != null) {
 				externalAgent.setProperty(key, value);

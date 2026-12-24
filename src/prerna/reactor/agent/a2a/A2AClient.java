@@ -33,12 +33,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import javax.net.ssl.SSLException;
@@ -53,6 +56,7 @@ import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.Timeout;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -63,8 +67,10 @@ import prerna.security.HttpHelperUtility;
 import prerna.util.ValueUtils;
 
 /**
- * Calls one external agent over A2A 1.0, as JSON-RPC over HTTP: reads its card,
- * sends it messages, and reads and cancels its tasks.
+ * Calls one external agent over A2A 1.0 or 0.3, with JSON-RPC or HTTP+JSON:
+ * reads its card, sends it messages, and reads and cancels its tasks. Messages
+ * and results have the shapes of 1.0 JSON for the caller, whatever the agent
+ * speaks.
  * <p>
  * The address comes from a person who need not be an admin, so the client only
  * connects to public addresses or ones an admin listed
@@ -74,7 +80,9 @@ import prerna.util.ValueUtils;
 final class A2AClient implements Closeable {
 
 	private static final String CARD_PATH = "/.well-known/agent-card.json";
-	private static final String PROTOCOL_VERSION = "1.0";
+	/** The version a card is asked for in, before it says what the agent speaks. */
+	private static final String CARD_VERSION = "1.0";
+	private static final String VERSION_HEADER = "A2A-Version";
 	private static final String EVENT_STREAM = "text/event-stream";
 	/** The most read of a card. */
 	private static final int MAX_CARD_BYTES = 1024 * 1024;
@@ -85,9 +93,27 @@ final class A2AClient implements Closeable {
 	/** The most characters of an agent's own error text that are repeated. */
 	private static final int MAX_ERROR_CHARS = 300;
 
+	/** What is asked of an agent, by its JSON-RPC name in each version. */
+	private enum Call {
+		SEND("SendMessage", "message/send"), STREAM("SendStreamingMessage", "message/stream"),
+		GET_TASK("GetTask", "tasks/get"), CANCEL_TASK("CancelTask", "tasks/cancel");
+
+		private final String name;
+		private final String legacyName;
+
+		Call(String name, String legacyName) {
+			this.name = name;
+			this.legacyName = legacyName;
+		}
+	}
+
 	private final Connection connection;
 	private final URI address;
 	private final CloseableHttpClient http;
+	/** Where access tokens come from, or null for another sign in. */
+	private final A2ASignIn signIn;
+	/** Whether a 0.3 agent takes messages over HTTP+JSON in the shape with kinds. */
+	private boolean takesKinds;
 
 	/**
 	 * A client for an agent.
@@ -98,6 +124,8 @@ final class A2AClient implements Closeable {
 	A2AClient(Connection connection, Timeout readTimeout) {
 		this.connection = connection;
 		this.address = ProjectExternalAgent.requireUsableAddress(connection.address());
+		this.signIn = connection.authType() == AuthType.OAUTH && !connection.isMissingToken() ? A2ASignIn.of(connection)
+				: null;
 		this.http = HttpHelperUtility.getExternalAgentClient(readTimeout);
 	}
 
@@ -105,11 +133,15 @@ final class A2AClient implements Closeable {
 	 * Reads the agent's card. The address can be the one the card is under, the
 	 * card's own, or the one messages go to; for the last, the card found above it
 	 * must name that address, so another agent on the host is never taken for it.
+	 * A connection that says what the agent speaks has no card to read.
 	 *
 	 * @return the card
 	 * @throws A2AException when there is no card, or not one that can be used
 	 */
 	A2AAgentCard readCard() {
+		if (connection.protocol() != null) {
+			return A2AAgentCard.direct(address, connection.protocol());
+		}
 		String base = StringUtils.stripEnd(address.toString(), "/");
 		if (base.endsWith(".json")) {
 			JSONObject card = readCardAt(address);
@@ -154,19 +186,21 @@ final class A2AClient implements Closeable {
 
 	private A2AException noCard() {
 		return new A2AException("No agent card was found at " + connection.address()
-				+ ". Enter the address the agent's card is under, or the address of the card itself");
+				+ ". Enter the address the agent's card is under or of the card itself, or choose what the agent speaks"
+				+ " to call it without a card");
 	}
 
 	/** The JSON at an address, or null when there is none there. */
 	private JSONObject readCardAt(URI uri) {
 		HttpGet request = new HttpGet(uri);
 		request.setHeader("Accept", ContentType.APPLICATION_JSON.getMimeType());
+		request.setHeader(VERSION_HEADER, CARD_VERSION);
 		return call(request, response -> {
 			int status = response.getCode();
 			if (status == 404 || status == 405 || status == 410) {
 				return null;
 			}
-			requireSuccess(response, null);
+			requireSuccess(response, null, null);
 			try {
 				return new JSONObject(readBody(response, MAX_CARD_BYTES));
 			} catch (JSONException e) {
@@ -194,6 +228,34 @@ final class A2AClient implements Closeable {
 	}
 
 	/**
+	 * Checks that the agent answers and takes the sign in, by asking for a task that
+	 * does not exist. No message is sent, since one could make the agent act. The
+	 * answer of an agent whose card was read is only looked at for the sign in, as
+	 * its card already says what it speaks.
+	 *
+	 * @param card the agent's card
+	 * @throws A2AException when the agent cannot be used
+	 */
+	void check(A2AAgentCard card) {
+		boolean hasCard = connection.protocol() == null;
+		if (hasCard && connection.authType() == AuthType.NONE) {
+			return;
+		}
+		try {
+			getTask(card, UUID.randomUUID().toString());
+		} catch (A2AException e) {
+			if (hasCard ? !e.refusesTheSignIn() : e.isAnswer()) {
+				return;
+			}
+			if (!e.refusesTheProtocol()) {
+				throw e;
+			}
+			throw new A2AException("The agent at " + address + " does not take " + card.protocol().label()
+					+ ". Check the address, the version and the transport. " + e.getMessage(), e);
+		}
+	}
+
+	/**
 	 * Sends a message and waits for the agent's answer.
 	 *
 	 * @param card   the agent's card
@@ -201,7 +263,7 @@ final class A2AClient implements Closeable {
 	 * @return the result, holding a task or a message
 	 */
 	JSONObject sendMessage(A2AAgentCard card, JSONObject params) {
-		return rpc(card, "SendMessage", params);
+		return inItsShape(card, params, shaped -> request(card, Call.SEND, null, shaped));
 	}
 
 	/**
@@ -214,19 +276,35 @@ final class A2AClient implements Closeable {
 	 * @throws A2AException when the agent refuses the message or the stream breaks
 	 */
 	void streamMessage(A2AAgentCard card, JSONObject params, Predicate<JSONObject> reader) {
-		HttpPost request = rpcRequest(card, "SendStreamingMessage", params);
+		AtomicBoolean began = new AtomicBoolean();
+		inItsShape(card, params, shaped -> {
+			try {
+				stream(card, shaped, result -> {
+					began.set(true);
+					return reader.test(result);
+				});
+			} catch (A2AException e) {
+				// The agent is at work, so nothing may send the message again
+				throw began.get() ? new A2AException(e.getMessage(), e) : e;
+			}
+			return null;
+		});
+	}
+
+	private void stream(A2AAgentCard card, JSONObject params, Predicate<JSONObject> reader) {
+		HttpUriRequestBase request = build(card, Call.STREAM, null, params);
 		request.setHeader("Accept", EVENT_STREAM);
 		call(request, response -> {
 			String type = response.getEntity() == null ? null : response.getEntity().getContentType();
 			if (response.getCode() / 100 != 2 || type == null || !StringUtils.startsWithIgnoreCase(type, EVENT_STREAM)) {
 				// An agent can answer at once, or refuse, with plain JSON
-				reader.test(readAnswer(response));
+				reader.test(readAnswer(card, response));
 				return null;
 			}
 			try (EventReader events = new EventReader(response.getEntity().getContent())) {
 				String event;
 				while ((event = events.next()) != null) {
-					if (!reader.test(result(parse(event)))) {
+					if (!reader.test(result(card, parse(event)))) {
 						// Aborted rather than read to its end, which may never come
 						request.abort();
 						return null;
@@ -245,7 +323,7 @@ final class A2AClient implements Closeable {
 	 * @return the task
 	 */
 	JSONObject getTask(A2AAgentCard card, String taskId) {
-		return rpc(card, "GetTask", new JSONObject().put("id", taskId));
+		return request(card, Call.GET_TASK, taskId, null);
 	}
 
 	/**
@@ -255,24 +333,82 @@ final class A2AClient implements Closeable {
 	 * @param taskId the task
 	 */
 	void cancelTask(A2AAgentCard card, String taskId) {
-		rpc(card, "CancelTask", new JSONObject().put("id", taskId));
+		request(card, Call.CANCEL_TASK, taskId, null);
 	}
 
-	private JSONObject rpc(A2AAgentCard card, String method, JSONObject params) {
-		HttpPost request = rpcRequest(card, method, params);
-		request.setHeader("Accept", ContentType.APPLICATION_JSON.getMimeType());
-		return call(request, this::readAnswer);
-	}
-
-	private static HttpPost rpcRequest(A2AAgentCard card, String method, JSONObject params) {
-		if (card.tenant() != null) {
-			params.put("tenant", card.tenant());
+	/**
+	 * Sends a message in the shape the agent's version has. Over HTTP+JSON, 0.3 is
+	 * written in two shapes: when the agent refuses the published one, which it does
+	 * before doing anything, the message goes again in the other.
+	 */
+	private <T> T inItsShape(A2AAgentCard card, JSONObject params, Function<JSONObject, T> send) {
+		if (!card.protocol().isLegacy()) {
+			return send.apply(params);
 		}
-		JSONObject body = new JSONObject().put("jsonrpc", "2.0").put("id", UUID.randomUUID().toString())
-				.put("method", method).put("params", params);
-		HttpPost request = new HttpPost(card.url());
-		request.setEntity(new StringEntity(body.toString(), ContentType.APPLICATION_JSON));
+		if (!card.protocol().isHttpJson() || takesKinds) {
+			return send.apply(A2ALegacy.withKinds(params));
+		}
+		try {
+			return send.apply(A2ALegacy.withContent(params));
+		} catch (A2AException refused) {
+			if (!refused.refusesTheValues() || Thread.currentThread().isInterrupted()) {
+				throw refused;
+			}
+			try {
+				T result = send.apply(A2ALegacy.withKinds(params));
+				takesKinds = true;
+				return result;
+			} catch (A2AException again) {
+				// An agent that does not know this shape says nothing about the message
+				throw again.isAnswer() ? again : refused;
+			}
+		}
+	}
+
+	private JSONObject request(A2AAgentCard card, Call call, String taskId, JSONObject params) {
+		HttpUriRequestBase request = build(card, call, taskId, params);
+		request.setHeader("Accept", ContentType.APPLICATION_JSON.getMimeType());
+		return call(request, response -> readAnswer(card, response));
+	}
+
+	/** The request for a call: one about a task has its id, the others parameters. */
+	private static HttpUriRequestBase build(A2AAgentCard card, Call call, String taskId, JSONObject params) {
+		HttpUriRequestBase request;
+		JSONObject body;
+		if (card.protocol().isHttpJson()) {
+			String base = StringUtils.stripEnd(card.url().toString(), "/");
+			if (card.protocol().isLegacy()) {
+				base += "/v1";
+			} else if (card.tenant() != null) {
+				base += "/" + pathPart(card.tenant());
+			}
+			URI uri = URI.create(base + switch (call) {
+			case SEND -> "/message:send";
+			case STREAM -> "/message:stream";
+			case GET_TASK -> "/tasks/" + pathPart(taskId);
+			case CANCEL_TASK -> "/tasks/" + pathPart(taskId) + ":cancel";
+			});
+			request = call == Call.GET_TASK ? new HttpGet(uri) : new HttpPost(uri);
+			body = call == Call.GET_TASK ? null : params == null ? new JSONObject() : params;
+		} else {
+			JSONObject named = params == null ? new JSONObject().put("id", taskId) : params;
+			if (card.tenant() != null) {
+				named.put("tenant", card.tenant());
+			}
+			request = new HttpPost(card.url());
+			body = new JSONObject().put("jsonrpc", "2.0").put("id", UUID.randomUUID().toString())
+					.put("method", card.protocol().isLegacy() ? call.legacyName : call.name).put("params", named);
+		}
+		if (body != null) {
+			request.setEntity(new StringEntity(body.toString(), ContentType.APPLICATION_JSON));
+		}
+		request.setHeader(VERSION_HEADER, card.protocol().version());
 		return request;
+	}
+
+	/** A value as one part of a path. */
+	private static String pathPart(String value) {
+		return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
 	}
 
 	/** What reads a response. */
@@ -280,19 +416,31 @@ final class A2AClient implements Closeable {
 		T read(ClassicHttpResponse response) throws IOException;
 	}
 
-	/** Sends a request with the sign in, when it goes to the host entered. */
+	/**
+	 * Sends a request with the sign in, when it goes to the host entered. One that is
+	 * refused with an access token is sent once more with a new one, since a token
+	 * can end before its time.
+	 */
 	private <T> T call(HttpUriRequestBase request, ResponseReader<T> reader) {
 		String host = null;
 		try {
 			URI uri = request.getUri();
 			host = uri.getHost();
-			request.setHeader("A2A-Version", PROTOCOL_VERSION);
-			if (connection.authToken() != null && isEnteredHost(uri)) {
-				if (connection.authType() == AuthType.BEARER) {
-					request.setHeader("Authorization", "Bearer " + connection.authToken());
-				} else if (connection.authType() == AuthType.API_KEY) {
-					request.setHeader(connection.authHeader(), connection.authToken());
+			boolean signsIn = connection.authToken() != null && isEnteredHost(uri);
+			if (signsIn && signIn != null) {
+				String accessToken = signIn.accessToken();
+				request.setHeader("Authorization", "Bearer " + accessToken);
+				try (ClassicHttpResponse response = http.executeOpen(null, request, null)) {
+					if (response.getCode() != 401) {
+						return reader.read(response);
+					}
 				}
+				signIn.discard(accessToken);
+				request.setHeader("Authorization", "Bearer " + signIn.accessToken());
+			} else if (signsIn && connection.authType() == AuthType.BEARER) {
+				request.setHeader("Authorization", "Bearer " + connection.authToken());
+			} else if (signsIn && connection.authType() == AuthType.API_KEY) {
+				request.setHeader(connection.authHeader(), connection.authToken());
 			}
 			try (ClassicHttpResponse response = http.executeOpen(null, request, null)) {
 				return reader.read(response);
@@ -323,11 +471,11 @@ final class A2AClient implements Closeable {
 		return uri.getPort() >= 0 ? uri.getPort() : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
 	}
 
-	/** The result of a JSON-RPC answer, also of one sent with an error status. */
-	private JSONObject readAnswer(ClassicHttpResponse response) throws IOException {
+	/** The result of an answer. */
+	private JSONObject readAnswer(A2AAgentCard card, ClassicHttpResponse response) throws IOException {
 		String body = readBody(response, MAX_ANSWER_BYTES);
-		requireSuccess(response, body);
-		return result(parse(body));
+		requireSuccess(response, card, body);
+		return result(card, parse(body));
 	}
 
 	private static JSONObject parse(String body) {
@@ -338,55 +486,107 @@ final class A2AClient implements Closeable {
 		}
 	}
 
-	private static JSONObject result(JSONObject answer) {
+	/** The result an answer or the event of a stream holds, in the shape of 1.0. */
+	private static JSONObject result(A2AAgentCard card, JSONObject answer) {
+		boolean httpJson = card.protocol().isHttpJson();
 		JSONObject error = answer.optJSONObject("error");
 		if (error != null) {
-			throw agentError(error);
+			throw agentError(error, httpJson ? httpCode(error, error.optInt("code")) : error.optInt("code"));
 		}
-		JSONObject result = answer.optJSONObject("result");
+		JSONObject result = httpJson ? answer : answer.optJSONObject("result");
 		if (result == null) {
 			throw new A2AException("The agent's answer holds no result");
 		}
-		return result;
+		return card.protocol().isLegacy() ? A2ALegacy.toCurrent(result) : result;
 	}
 
-	private static A2AException agentError(JSONObject error) {
+	private static A2AException agentError(JSONObject error, int code) {
 		String message = ValueUtils.trimToNull(error.optString("message", null));
-		int code = error.optInt("code");
 		return new A2AException("The agent answered with an error: "
 				+ (message == null ? "code " + code : StringUtils.abbreviate(message, MAX_ERROR_CHARS)), code, null);
 	}
 
-	/** Turns an answer that is not a success into an error a person can act on. */
-	private void requireSuccess(ClassicHttpResponse response, String body) {
+	/**
+	 * The A2A code of an HTTP+JSON error: the one it holds, the reason 1.0 names, or
+	 * else what its status stands for.
+	 */
+	private static int httpCode(JSONObject error, int status) {
+		if (error.optInt("code") < 0) {
+			return error.optInt("code");
+		}
+		JSONArray details = error.optJSONArray("details");
+		for (int i = 0; details != null && i < details.length(); i++) {
+			JSONObject detail = details.optJSONObject(i);
+			switch (detail == null ? "" : detail.optString("reason")) {
+			case "TASK_NOT_FOUND":
+				return A2AException.TASK_NOT_FOUND;
+			case "UNSUPPORTED_OPERATION":
+				return A2AException.UNSUPPORTED_OPERATION;
+			case "VERSION_NOT_SUPPORTED":
+				return A2AException.VERSION_NOT_SUPPORTED;
+			default:
+				break;
+			}
+		}
+		return switch (status) {
+		case 400, 422 -> A2AException.INVALID_PARAMS;
+		// A task that is not there, or a path that is not
+		case 404 -> StringUtils.containsIgnoreCase(error.optString("message"), "task") ? A2AException.TASK_NOT_FOUND
+				: A2AException.METHOD_NOT_FOUND;
+		case 405 -> A2AException.METHOD_NOT_FOUND;
+		case 501 -> A2AException.UNSUPPORTED_OPERATION;
+		default -> A2AException.NO_CODE;
+		};
+	}
+
+	/**
+	 * Turns an answer that is not a success into an error a person can act on.
+	 *
+	 * @param card the card of the agent, or null while it is read
+	 * @param body the answer, or null when it was not read
+	 */
+	private void requireSuccess(ClassicHttpResponse response, A2AAgentCard card, String body) {
 		int status = response.getCode();
 		if (status / 100 == 2) {
 			return;
 		}
 		if (status == 401 || status == 403) {
 			throw new A2AException(connection.authToken() == null
-					? "The agent needs a sign in (" + status + "). Add its token or API key"
-					: "The agent refused the sign in (" + status + "). Check its token or API key");
+					? "The agent needs a sign in (" + status + "). Choose how to sign in to it"
+					: "The agent refused the sign in (" + status + "). Check its " + switch (connection.authType()) {
+					case API_KEY -> "API key";
+					case OAUTH -> "client and scope";
+					default -> "token";
+					}, status == 401 ? A2AException.SIGN_IN_REFUSED : A2AException.NO_CODE, null);
 		}
 		if (status / 100 == 3) {
 			throw new A2AException("The agent's address redirects somewhere else (" + status
 					+ "). Check the address and the sign in, or enter the address it leads to");
 		}
+		boolean httpJson = card != null && card.protocol().isHttpJson();
+		JSONObject error = null;
 		if (body != null) {
-			JSONObject error = null;
 			try {
-				error = new JSONObject(body).optJSONObject("error");
+				JSONObject answer = new JSONObject(body);
+				// 0.3 over HTTP+JSON has the message by itself
+				error = answer.optJSONObject("error") != null || !httpJson ? answer.optJSONObject("error") : answer;
 			} catch (JSONException e) {
-				// not a JSON-RPC error
-			}
-			if (error != null) {
-				throw agentError(error);
+				// not an error of A2A
 			}
 		}
-		throw new A2AException("The agent answered with the HTTP status " + status);
+		if (error != null && (!httpJson || error.has("message"))) {
+			throw agentError(error, httpJson ? httpCode(error, status) : error.optInt("code"));
+		}
+		// Nothing that takes messages is at the address
+		boolean isMissing = status == 404 || status == 405;
+		throw new A2AException("The agent answered with the HTTP status " + status,
+				isMissing ? A2AException.METHOD_NOT_FOUND
+						: httpJson ? httpCode(new JSONObject(), status) : A2AException.NO_CODE,
+				null);
 	}
 
-	private static String readBody(ClassicHttpResponse response, int maxBytes) throws IOException {
+	/** The text of a response, which must not be longer than allowed. */
+	static String readBody(ClassicHttpResponse response, int maxBytes) throws IOException {
 		HttpEntity entity = response.getEntity();
 		if (entity == null) {
 			return "";
