@@ -63,10 +63,10 @@ public class AddExternalAgentReactor extends AddWorkspaceReactor {
 		ExternalAgents.test(connection);
 		String guardrailId = ExternalAgentKeys.guardrail(owner, this.keyValue.get(ExternalAgentKeys.GUARDRAIL), null,
 				this.insight);
-		return createWorkspace((user, project) -> {
+		return createWorkspace((user, workspaceId, project) -> {
 			ProjectExternalAgent.save(project, connection, guardrailId);
-			SecurityProjectUtils.setExternalAgent(user, project.getProjectId(), true);
-			ExternalAgentKeys.useGuardrail(user, project.getProjectId(), guardrailId);
+			SecurityProjectUtils.setExternalAgent(user, workspaceId, true);
+			ExternalAgentKeys.useGuardrail(user, workspaceId, guardrailId);
 		});
 	}
 
